@@ -2059,8 +2059,11 @@
       drawer.style.display = "none";
       return;
     }
-    document.getElementById("cfgCloseBtn").style.display = forceOpen ? "none" : "inline-block";
-    document.getElementById("cfgCancelBtn").style.display = forceOpen ? "none" : "inline-block";
+    const curStForBtns = lastData && lastData.state;
+    const hasActiveBinding = Boolean(curStForBtns && curStForBtns.status !== "exited");
+    const allowCancel = !forceOpen || hasActiveBinding;
+    document.getElementById("cfgCloseBtn").style.display = allowCancel ? "inline-block" : "none";
+    document.getElementById("cfgCancelBtn").style.display = allowCancel ? "inline-block" : "none";
     document.getElementById("activeView").style.display = "none";
     document.getElementById("exitedView").style.display = "none";
     drawer.style.display = "flex";
@@ -2082,16 +2085,34 @@
       cfgState.contextWindow = (curSt && curSt.context_window) ? String(curSt.context_window) : "";
 
       if (curSt && curSt.status !== "exited" && curSt.workspace) {
-        const hitProj = (cfgOptionsCache.projects || []).find(function (p) { return p.path === curSt.workspace; });
+        const curSid = curSt.session_id || curSt.session || "";
+        const normCurWs = normalizePathText(curSt.workspace);
+        const normCurLow = normCurWs.toLowerCase();
+        const hitProj = (cfgOptionsCache.projects || []).find(function (p) {
+          return normalizePathText(p.path).toLowerCase() === normCurLow;
+        });
+        const hitUnassigned = (cfgOptionsCache.unassigned || []).find(function (u) {
+          return (curSid && u.id === curSid) || (u.cwd && normalizePathText(u.cwd).toLowerCase() === normCurLow);
+        });
+        const isCurPlayground = Boolean(
+          hitUnassigned ||
+          curSt.project_name === "独立任务" ||
+          curSt.project === "独立任务" ||
+          /[\\/]\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/.test(normCurWs)
+        );
         if (hitProj) {
           cfgState.projectValue = hitProj.path; cfgState.projectName = hitProj.name; cfgState.sessionCwd = hitProj.path;
           cfgExpandedGroups[hitProj.path] = true;
+        } else if (isCurPlayground) {
+          cfgState.projectValue = "__unassigned__"; cfgState.projectName = "独立任务";
+          cfgState.sessionCwd = curSt.workspace;
+          cfgExpandedGroups["__unassigned__"] = true;
         } else {
           cfgState.projectValue = "__custom__"; cfgState.projectName = "手动路径"; cfgState.customPath = curSt.workspace;
           document.getElementById("cfgCustomPath").value = curSt.workspace;
         }
-        cfgState.sessionId = curSt.session_id || curSt.session || "";
-        cfgState.sessionTitle = curSt.session_title || "";
+        cfgState.sessionId = curSid;
+        cfgState.sessionTitle = curSt.session_title || (hitUnassigned && hitUnassigned.title) || "";
         cfgState.sessionAction = (curSt.session_action === "fork" || curSt.mode === "fork") ? "fork" : "resume";
       } else if (hostWorkspaceUri) {
         const normHost = normalizePathText(hostWorkspaceUri);
