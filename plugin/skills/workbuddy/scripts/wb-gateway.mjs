@@ -320,6 +320,10 @@ export function ensureProjectsJunction(cbHome = cbHomeDir(), desktopProjects = p
     fs.mkdirSync(desktopProjects, { recursive: true });
     const linkPath = path.join(cbHome, "projects");
     const targetNorm = path.resolve(desktopProjects);
+    let targetReal = targetNorm;
+    try {
+      targetReal = path.resolve(fs.realpathSync(targetNorm));
+    } catch {}
 
     let lstat = null;
     try {
@@ -331,9 +335,9 @@ export function ensureProjectsJunction(cbHome = cbHomeDir(), desktopProjects = p
         try {
           const curTarget = path.resolve(fs.realpathSync(linkPath));
           const same = process.platform === "win32"
-            ? curTarget.toLowerCase() === targetNorm.toLowerCase()
-            : curTarget === targetNorm;
-          if (same) return { ok: true, status: "linked", linkPath, target: targetNorm };
+            ? curTarget.toLowerCase() === targetReal.toLowerCase()
+            : curTarget === targetReal;
+          if (same) return { ok: true, status: "linked", linkPath, target: targetReal };
         } catch {}
         // 损坏或指向旧路径的符号链接，安全重建
         try { fs.unlinkSync(linkPath); } catch {
