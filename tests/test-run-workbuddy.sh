@@ -6,7 +6,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNNER="$ROOT/plugin/skills/workbuddy/scripts/run-workbuddy.sh"
 INSTALLER="$ROOT/install.sh"
 
-TEST_STATE="$(mktemp -d "${TMPDIR:-/tmp}/wb-sh-test.XXXXXX")"
+TMP_BASE="${TMPDIR:-/tmp}"
+TEST_STATE="$(mktemp -d "${TMP_BASE%/}/wb-sh-test.XXXXXX")"
 cleanup() { rm -rf "$TEST_STATE" 2>/dev/null || true; }
 trap cleanup EXIT
 export WORKBUDDY_STATE_DIR="$TEST_STATE"

@@ -63,7 +63,8 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/wb-stage.XXXXXX")"
+TMP_BASE="${TMPDIR:-/tmp}"
+STAGE_DIR="$(mktemp -d "${TMP_BASE%/}/wb-stage.XXXXXX")"
 cleanup_stage() { rm -rf "$STAGE_DIR" 2>/dev/null || true; }
 trap cleanup_stage EXIT
 

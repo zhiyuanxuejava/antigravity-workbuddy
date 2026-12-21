@@ -598,12 +598,14 @@ EOF
       echo "ERROR: 工作区不存在: $WORKSPACE" >&2
       exit 2
     fi
-    for img in "${IMAGES[@]}"; do
-      if [[ ! -f "$img" ]]; then
-        echo "ERROR: 图片文件不存在: $img" >&2
-        exit 2
-      fi
-    done
+    if [[ ${#IMAGES[@]} -gt 0 ]]; then
+      for img in "${IMAGES[@]}"; do
+        if [[ ! -f "$img" ]]; then
+          echo "ERROR: 图片文件不存在: $img" >&2
+          exit 2
+        fi
+      done
+    fi
 
     SPEC="$PROMPT"
     if [[ -n "$INPUT_FILE" ]]; then
@@ -672,7 +674,9 @@ EOF
     [[ -n "$EFF_EFFORT" ]] && GW_ARGS+=("--effort" "$EFF_EFFORT")
     [[ "$EFF_CTX" =~ ^[0-9]+$ ]] && GW_ARGS+=("--context-window" "$EFF_CTX")
     [[ $NO_QUEUE_FLAG -eq 1 ]] && GW_ARGS+=("--no-queue-on-lock")
-    for img in "${IMAGES[@]}"; do GW_ARGS+=("--image" "$img"); done
+    if [[ ${#IMAGES[@]} -gt 0 ]]; then
+      for img in "${IMAGES[@]}"; do GW_ARGS+=("--image" "$img"); done
+    fi
 
     set +e
     RUN_OUT="$("$NODE_BIN" "$GW_SCRIPT" "${GW_ARGS[@]}")"
