@@ -278,6 +278,7 @@ function readFocusedConvInfo() {
     bound: Boolean(fc.bound),
     workspace: String(fc.workspace || ""),
     sessionId: String(fc.sessionId || ""),
+    openConfigAt: Number(fc.openConfigAt || 0),
     updatedAt: Number(fc.updatedAt || 0),
   };
 }
@@ -1506,12 +1507,16 @@ function buildPayload(req) {
   const auth = checkWorkBuddyAuth(selected.state);
   const transcript = buildTranscript(selected.state, full === "1" || full === "true");
   const boundConversations = listBoundConversations(store);
+  const openCfgAt = (focusInfo && focusInfo.openConfigAt > 0 && (Date.now() - focusInfo.openConfigAt) <= 60000 && (!conv || conv === focusInfo.convKey))
+    ? focusInfo.openConfigAt
+    : 0;
   return {
     ok: true,
     now: Math.floor(Date.now() / 1000),
     resolvedConvId: resolveActiveConvId(conv, { allowRecentLastConv: false }),
     focusedConvKey: focusInfo ? focusInfo.convKey : "",
     focusedConvBound: Boolean(focusInfo && store.runs && store.runs[focusInfo.convKey] && store.runs[focusInfo.convKey].status !== "exited"),
+    openConfigRequestedAt: openCfgAt,
     recentTriggerConvId: resolveActiveConvId("", { allowRecentLastConv: true }),
     state: selected.state,
     selectedKey: selected.selectedKey,
@@ -1833,7 +1838,7 @@ function bindConversation(params) {
       };
     });
 
-    // 若成功绑定到 conv-*，同步更新当前焦点绑定标记，保证侧栏重载也能自动重连
+    // 若成功绑定到 conv-*，同步更新当前焦点绑定标记并清除待弹配置信号，保证侧栏重载自动重连且不重复弹抽屉
     if (res && res.ok && targetKey.startsWith("conv-")) {
       writeJsonFileAtomic(FOCUS_CONV_FILE, {
         conversationId: targetKey.replace(/^conv-/i, ""),
@@ -1841,6 +1846,7 @@ function bindConversation(params) {
         bound: true,
         workspace: normWs || wsRaw,
         sessionId,
+        openConfigAt: 0,
         updatedAt: Date.now(),
       });
     }

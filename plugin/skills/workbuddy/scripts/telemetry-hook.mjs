@@ -79,6 +79,17 @@ function isFormAppliedMessage(userText) {
   return /\/workbuddy\s+\[表单已选\]/i.test(String(userText || ""));
 }
 
+function isBareConfigTrigger(userText, triggered) {
+  if (!triggered) return false;
+  const txt = String(userText || "").trim();
+  if (isFormAppliedMessage(txt) || isExitWorkBuddyIntent(txt)) return false;
+  const rest = txt.replace(/^(?:\/workbuddy|@\[\/?(?:workbuddy-collaborator[:/])?workbuddy\])\s*/i, "").trim();
+  if (!rest) return true;
+  if (/^(?:登录|login)\b/i.test(rest)) return false;
+  if (/^(?:[A-Za-z]:[\\/]|\/[^\s]+)/.test(rest)) return false;
+  return true;
+}
+
 function formatBanner(run) {
   const isOk = run.status === "done";
   const parts = [];
@@ -198,15 +209,19 @@ function main() {
   const isActiveBound = Boolean(boundRun && boundRun.status !== "exited" && (boundRun.workspace || boundRun.ws_key));
 
   // 记录当前聚焦的对话（无论是否已绑定），让右侧控制台在切换 A/B/C 对话或重载窗口后
-  // 精准自动重连 A 或 B，且切换到未绑定对话 C 时严格显示未绑定态而不串台
+  // 精准自动重连 A 或 B，且切换到未绑定对话 C 时严格显示未绑定态而不串台；
+  // 当用户显式输入裸 /workbuddy 时写入 openConfigAt，通知侧栏解除旧固定并自动弹开配置抽屉。
   if (convId && (invocationNum === 0 || triggered)) {
+    const bareConfig = isBareConfigTrigger(userText, triggered);
+    const nowMs = Date.now();
     writeJsonAtomic(FOCUS_CONV_FILE, {
       conversationId: convId,
       convKey,
       bound: isActiveBound,
       workspace: isActiveBound ? String(boundRun.workspace || boundRun.ws_key || "") : "",
       sessionId: isActiveBound ? String(boundRun.session_id || boundRun.session || "") : "",
-      updatedAt: Date.now(),
+      openConfigAt: bareConfig ? nowMs : 0,
+      updatedAt: nowMs,
     });
   }
 

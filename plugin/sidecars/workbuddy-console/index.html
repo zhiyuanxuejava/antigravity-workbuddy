@@ -587,6 +587,8 @@
   let inlineSaveTimer = null;
   let toastTimer = null;
   let optionsPreloadStarted = false;
+  let lastHandledOpenConfigAt = 0;
+  let pendingAutoOpenConfig = false;
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
@@ -1037,20 +1039,39 @@
       if (r && r.ok) {
         const data = await r.json();
         if (seq !== pollSeq) return;
-        // 若侧栏未注入 hostConvKey，且用户在左侧切换到了另一条对话（A <-> B）并发送了消息，
+        // 若侧栏未注入 hostConvKey，且用户在左侧切换到了另一条对话（A <-> B / 新对话 C）并发送了消息，
         // 自动跟随最新聚焦对话，无需手动重新应用配置！
         const nextFocus = (data && data.focusedConvKey) ? String(data.focusedConvKey) : "";
+        const reqCfgAt = Number((data && data.openConfigRequestedAt) || 0);
+        const isNewConfigReq = reqCfgAt > 0 && reqCfgAt !== lastHandledOpenConfigAt;
+        if (isNewConfigReq) {
+          lastHandledOpenConfigAt = reqCfgAt;
+          pendingAutoOpenConfig = true;
+          if (!convKey && pinnedTaskKey && (!nextFocus || pinnedTaskKey !== nextFocus)) {
+            pinnedTaskKey = "";
+            if (nextFocus) lastObservedFocusKey = nextFocus;
+            lastFeedKey = "";
+            cfgInitializedForEmpty = false;
+            poll();
+            return;
+          }
+        }
         if (!convKey && nextFocus && lastObservedFocusKey && nextFocus !== lastObservedFocusKey) {
+          cfgInitializedForEmpty = false;
+          lastFeedKey = "";
           if (pinnedTaskKey && pinnedTaskKey !== nextFocus) {
             pinnedTaskKey = "";
             lastObservedFocusKey = nextFocus;
-            lastFeedKey = "";
             poll();
             return;
           }
         }
         if (nextFocus) lastObservedFocusKey = nextFocus;
         render(data);
+        if (pendingAutoOpenConfig) {
+          pendingAutoOpenConfig = false;
+          if (!isDrawerOpen()) openConfigDrawer(null, true);
+        }
       }
     } catch (_) {}
   }

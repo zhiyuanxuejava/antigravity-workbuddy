@@ -351,6 +351,18 @@ if (fs.existsSync(serverPath)) {
         JSON.stringify({ a: stAutoA.selectedKey, b: stAutoB.selectedKey, c: stAutoC.matchScope })
       );
 
+      // 裸 /workbuddy 触发 openConfigAt 时 /api/status 透出 openConfigRequestedAt，/api/bind 后自动清零
+      const reqCfgTs = Date.now();
+      fs.writeFileSync(path.join(tmpState, "active-conv-focus.json"), JSON.stringify({ conversationId: "a", convKey: "conv-a", bound: true, openConfigAt: reqCfgTs, updatedAt: reqCfgTs }), "utf8");
+      const stReqCfg = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+      await fetch(`http://127.0.0.1:${port}/api/bind?conv=conv-a&workspace=${encodeURIComponent(process.cwd())}&session_id=sid-a&model=deepseek-v4.1-flash&effort=high`, { method: "POST" });
+      const stAfterBind = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+      check(
+        "裸 /workbuddy 透出 openConfigRequestedAt 供侧栏自动弹配置页，绑定后自动清零",
+        stReqCfg.openConfigRequestedAt === reqCfgTs && stAfterBind.openConfigRequestedAt === 0,
+        JSON.stringify({ before: stReqCfg.openConfigRequestedAt, after: stAfterBind.openConfigRequestedAt })
+      );
+
       // 删除焦点文件并仅保留过期 last-conv.json 时，仍保持 unscoped 防劫持
       fs.unlinkSync(path.join(tmpState, "active-conv-focus.json"));
       fs.writeFileSync(path.join(tmpState, "last-conv.json"), JSON.stringify({ conversationId: "a", updatedAt: Date.now() - 3600_000 }), "utf8");
@@ -729,19 +741,25 @@ if (fs.existsSync(serverPath)) {
       const hookPath = path.resolve(path.dirname(serverPath), "..", "..", "skills", "workbuddy", "scripts", "telemetry-hook.mjs");
       const hookState = fs.mkdtempSync(path.join(os.tmpdir(), "wb-hook-smoke-"));
       try {
-        // 6a) 仅在 /workbuddy 更新 last-conv.json（含 UTF-8 BOM 容错）
+        // 6a) 仅在 /workbuddy 更新 last-conv.json（含 UTF-8 BOM 容错），且裸 /workbuddy 写入 openConfigAt
         execFileSync(process.execPath, [hookPath], {
           input: "\uFEFF" + JSON.stringify({ conversationId: "aaaa-1111", lastUserInput: "<USER_REQUEST>/workbuddy</USER_REQUEST><ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>" }),
           env: Object.assign({}, process.env, { WORKBUDDY_STATE_DIR: hookState }),
           encoding: "utf8",
         });
+        const focusBare = JSON.parse(fs.readFileSync(path.join(hookState, "active-conv-focus.json"), "utf8"));
         execFileSync(process.execPath, [hookPath], {
           input: JSON.stringify({ conversationId: "bbbb-2222", lastUserInput: "帮我看一下单元测试失败原因" }),
           env: Object.assign({}, process.env, { WORKBUDDY_STATE_DIR: hookState }),
           encoding: "utf8",
         });
+        const focusNormal = JSON.parse(fs.readFileSync(path.join(hookState, "active-conv-focus.json"), "utf8"));
         const lc = JSON.parse(fs.readFileSync(path.join(hookState, "last-conv.json"), "utf8"));
-        check("telemetry-hook 仅在 /workbuddy 对话更新 last-conv.json（防串会话）", lc.conversationId === "aaaa-1111", JSON.stringify(lc));
+        check(
+          "telemetry-hook 仅在 /workbuddy 更新 last-conv.json（防串会话）且裸 /workbuddy 写入 openConfigAt",
+          lc.conversationId === "aaaa-1111" && Number(focusBare.openConfigAt) > 0 && Number(focusNormal.openConfigAt || 0) === 0,
+          JSON.stringify({ lc, focusBare, focusNormal })
+        );
 
         // 6b) 零 Token 后台完成横幅 + 自动重连上下文注入（A/B 各自重连，未绑定 C 静默）
         const nowSec = Math.floor(Date.now() / 1000);
