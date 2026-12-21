@@ -2298,6 +2298,11 @@ export function resolveSpaceIdForCwd(db, cwd, sessionCols) {
   return null;
 }
 
+export function isPlaygroundTimestampCwd(cwd) {
+  const clean = String(cwd || "").trim().replace(/[\\/]+$/, "");
+  return /[\\/]\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/.test(clean);
+}
+
 async function cmdSyncDb(args) {
   if (process.env.WORKBUDDY_SYNC_DESKTOP_DB === "0") {
     emit({ ok: true, skipped: true, reason: "disabled_by_env" });
@@ -2330,6 +2335,7 @@ async function cmdSyncDb(args) {
     }
 
     const now = Date.now();
+    const isPlayground = isPlaygroundTimestampCwd(cwd) ? 1 : 0;
     const status = String(args.status || "completed").trim() || "completed";
     const model = typeof args.model === "string" ? args.model.trim() : "";
     const effort = typeof args.effort === "string" ? args.effort.trim() : "";
@@ -2351,7 +2357,7 @@ async function cmdSyncDb(args) {
       if (cols.has("thought_level") && effort) { sets.push("thought_level = ?"); vals.push(effort); }
       if (cols.has("context_window") && contextWindow > 0) { sets.push("context_window = ?"); vals.push(contextWindow); }
       let effectiveSpaceId = cols.has("space_id") ? String(existing.space_id || "").trim() : "";
-      if (cols.has("space_id") && !effectiveSpaceId) {
+      if (!isPlayground && cols.has("space_id") && !effectiveSpaceId) {
         const resolvedSpaceId = resolveSpaceIdForCwd(db, cwd, cols);
         if (resolvedSpaceId) {
           sets.push("space_id = ?");
@@ -2361,14 +2367,14 @@ async function cmdSyncDb(args) {
       }
       vals.push(sessionId);
       db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
-      emit({ ok: true, action: "updated", sessionId, cwd, title: existing.title || "", spaceId: effectiveSpaceId || null });
+      emit({ ok: true, action: "updated", sessionId, cwd, title: existing.title || "", spaceId: effectiveSpaceId || null, isPlayground: Boolean(isPlayground) });
       return;
     }
 
     const sample = db.prepare("SELECT user_id FROM sessions WHERE user_id IS NOT NULL AND user_id != '' ORDER BY updated_at DESC LIMIT 1").get();
     const userId = (sample && sample.user_id) || "local";
     const title = (typeof args.title === "string" && args.title.trim()) ? args.title.trim().slice(0, 60) : deriveTitleFromJsonl(sessionId, cwd);
-    const resolvedSpaceId = resolveSpaceIdForCwd(db, cwd, cols);
+    const resolvedSpaceId = isPlayground ? null : resolveSpaceIdForCwd(db, cwd, cols);
 
     const record = {
       id: sessionId,
@@ -2381,14 +2387,14 @@ async function cmdSyncDb(args) {
       updated_at: now,
       last_activity_at: now,
       deleted_at: null,
-      is_playground: 0,
+      is_playground: isPlayground,
       source_mode: "craft",
       is_background_automation: null,
       mode: "craft",
       model: model || "deepseek-v4.1-flash",
       permission_mode: "fullAccess",
       use_sandbox_cli: 1,
-      addon_selection: JSON.stringify({ version: 1, welcomeMode: "coding", interactionMode: "craft", permissionMode: "fullAccess" }),
+      addon_selection: JSON.stringify({ version: 1, welcomeMode: isPlayground ? "working" : "coding", interactionMode: "craft", permissionMode: "fullAccess" }),
       context_window: contextWindow || 1000000,
       thought_level: effort || "high",
       transport: "local",
@@ -2399,7 +2405,7 @@ async function cmdSyncDb(args) {
     const placeholders = insertCols.map(() => "?").join(", ");
     const values = insertCols.map((k) => record[k]);
     db.prepare(`INSERT OR IGNORE INTO sessions (${insertCols.join(", ")}) VALUES (${placeholders})`).run(...values);
-    emit({ ok: true, action: "inserted", sessionId, cwd, title, spaceId: resolvedSpaceId || null });
+    emit({ ok: true, action: "inserted", sessionId, cwd, title, spaceId: resolvedSpaceId || null, isPlayground: Boolean(isPlayground) });
   } catch (e) {
     emit({ ok: false, code: "SYNC_DB_FAILED", error: String(e.message || e) });
     process.exit(1);

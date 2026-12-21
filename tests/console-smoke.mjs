@@ -391,7 +391,8 @@ if (fs.existsSync(serverPath)) {
           htmlText.includes("/api/login") &&
           htmlText.includes("inlineModelSelect") &&
           htmlText.includes("inlineEffortSelect") &&
-          htmlText.includes("inlineCtxSelect")
+          htmlText.includes("inlineCtxSelect") &&
+          htmlText.includes('data-kind="unassigned-new"')
       );
 
       // ---- 4) WorkBuddy 5.13.x JSONL 全协议解析 + DB 同步/预填 + /api/send-chat TTL ----
@@ -510,6 +511,7 @@ if (fs.existsSync(serverPath)) {
         fakeDb.close();
       } catch {}
 
+      const pgRootTmp = path.join(fakeWb, "WorkBuddyPlaygrounds");
       const port2 = port + 1;
       const child2 = spawn(process.execPath, [serverPath], {
         env: Object.assign({}, process.env, {
@@ -517,6 +519,7 @@ if (fs.existsSync(serverPath)) {
           PORT: String(port2),
           WORKBUDDY_CONFIG_DIR: fakeWb,
           WORKBUDDY_STATE_DIR: tmpState,
+          WORKBUDDY_PLAYGROUND_DIR: pgRootTmp,
           WORKBUDDY_SEND_CHAT_DRY_RUN: "1",
         }),
         stdio: ["ignore", "pipe", "pipe"],
@@ -540,6 +543,19 @@ if (fs.existsSync(serverPath)) {
           JSON.stringify(b2)
         );
         check("/api/bind 支持 session_action=fork", b2.entry && b2.entry.session_action === "fork" && b2.entry.mode === "fork", JSON.stringify(b2.entry));
+
+        const bPg = await (await fetch(`http://127.0.0.1:${port2}/api/bind?conv=conv-pg&playground=1&workspace=__new_playground__&model=deepseek-v4.1-flash&effort=high`, { method: "POST" })).json();
+        const pgWs = (bPg && bPg.entry && bPg.entry.workspace) || "";
+        check(
+          "/api/bind 支持新建独立任务（自动创建时间戳沙盒目录并返回真实路径）",
+          bPg.ok === true &&
+            Boolean(bPg.binding_id) &&
+            bPg.entry.project === "独立任务" &&
+            bPg.entry.session_id === "" &&
+            /[\\/]\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/.test(pgWs) &&
+            fs.existsSync(pgWs),
+          JSON.stringify(bPg)
+        );
 
         const q2 = await (await fetch(`http://127.0.0.1:${port2}/api/quota?session_id=${sid}&refresh=1`)).json();
         // 今日应精确等于 4.25(sid) + 3.5(sid-multi-day今日) + 15.03(sidAcpOther今日) = 22.78，共 3 个活跃会话（严禁计入 30 天前 2391.69 和 2 天前 80+99）
@@ -610,6 +626,7 @@ if (fs.existsSync(serverPath)) {
         check("/api/update-config 实时切换模型/思考/上下文并回写 workbuddy.db", upd2.ok === true && upd2.model === "glm-5.4" && upd2.effort === "disabled" && upd2.context_window === 300000 && upd2.dbUpdated === 1 && q2AfterCfg.context.size === 300000, JSON.stringify({ upd2, ctx: q2AfterCfg.context }));
 
         // /api/send-chat TTL: 新鲜 last-conv.json 允许直发；过期 last-conv.json 必须拒绝（防串发）
+        try { fs.unlinkSync(path.join(tmpState, "active-conv-focus.json")); } catch {}
         const sampleConvId = "aaaa1111-2222-3333-4444-555566667777";
         fs.writeFileSync(path.join(tmpState, "last-conv.json"), JSON.stringify({ conversationId: sampleConvId, updatedAt: Date.now() }), "utf8");
         const scFresh = await (await fetch(`http://127.0.0.1:${port2}/api/send-chat?bind_id=${encodeURIComponent(b2.binding_id)}`, { method: "POST" })).json();
@@ -908,17 +925,21 @@ if (fs.existsSync(serverPath)) {
         const syncNew = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-new-1", "--cwd", projANative, "--title", "新会话", "--db", spaceDbPath], { encoding: "utf8" }).trim());
         const syncOrphan = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-orphan", "--cwd", projANative, "--db", spaceDbPath], { encoding: "utf8" }).trim());
         const syncKeep = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-keep", "--cwd", projANative, "--db", spaceDbPath], { encoding: "utf8" }).trim());
+        const pgDirNative = path.join(spaceTmp, "WorkBuddy", "2026-12-21-15-50-00");
+        const syncPg = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-pg-1", "--cwd", pgDirNative, "--title", "独立任务测试", "--db", spaceDbPath], { encoding: "utf8" }).trim());
         const vdb = new DatabaseSync(spaceDbPath, { readOnly: true });
-        const rowNew = vdb.prepare("SELECT space_id FROM sessions WHERE id = 's-new-1'").get();
+        const rowNew = vdb.prepare("SELECT space_id, is_playground FROM sessions WHERE id = 's-new-1'").get();
         const rowOrphan = vdb.prepare("SELECT space_id FROM sessions WHERE id = 's-orphan'").get();
         const rowKeep = vdb.prepare("SELECT space_id FROM sessions WHERE id = 's-keep'").get();
+        const rowPg = vdb.prepare("SELECT space_id, is_playground FROM sessions WHERE id = 's-pg-1'").get();
         vdb.close();
         check(
-          "sync-db 新建写入 space_id、自动回填缺失 space_id 且不覆盖已有分组",
-          syncNew.ok === true && rowNew && rowNew.space_id === "sp-active" &&
+          "sync-db 新建写入 space_id、自动回填缺失 space_id、不覆盖已有分组且独立任务写入 is_playground=1",
+          syncNew.ok === true && rowNew && rowNew.space_id === "sp-active" && rowNew.is_playground === 0 &&
             syncOrphan.ok === true && rowOrphan && rowOrphan.space_id === "sp-active" &&
-            syncKeep.ok === true && rowKeep && rowKeep.space_id === "sp-custom",
-          JSON.stringify({ syncNew, rowNew, syncOrphan, rowOrphan, syncKeep, rowKeep })
+            syncKeep.ok === true && rowKeep && rowKeep.space_id === "sp-custom" &&
+            syncPg.ok === true && syncPg.isPlayground === true && rowPg && rowPg.is_playground === 1 && rowPg.space_id === null,
+          JSON.stringify({ syncNew, rowNew, syncOrphan, rowOrphan, syncKeep, rowKeep, syncPg, rowPg })
         );
       } finally {
         try { fs.rmSync(spaceTmp, { recursive: true, force: true }); } catch {}

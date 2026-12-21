@@ -660,6 +660,59 @@ function isPlaygroundTimestampDir(normCwd) {
   return /[\\/]\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}([\\/]|$)/.test(String(normCwd || ""));
 }
 
+function resolvePlaygroundRootDir() {
+  if (process.env.WORKBUDDY_PLAYGROUND_DIR && String(process.env.WORKBUDDY_PLAYGROUND_DIR).trim()) {
+    return path.resolve(String(process.env.WORKBUDDY_PLAYGROUND_DIR).trim());
+  }
+  if (fs.existsSync(WB_DB)) {
+    const DatabaseSync = getDatabaseSync();
+    if (DatabaseSync) {
+      let db = null;
+      try {
+        db = new DatabaseSync(WB_DB, { readOnly: true });
+        const rows = db.prepare(`
+          SELECT cwd FROM sessions
+          WHERE COALESCE(is_playground, 0) = 1
+            AND deleted_at IS NULL
+            AND COALESCE(is_background_automation, 0) = 0
+            AND cwd IS NOT NULL AND cwd != ''
+          ORDER BY COALESCE(created_at, updated_at, 0) DESC
+          LIMIT 20
+        `).all();
+        for (const r of rows) {
+          const raw = String(r.cwd || "").trim().replace(/[\\/]+$/, "");
+          if (!/[\\/]\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/.test(raw)) continue;
+          const parent = path.dirname(raw);
+          if (parent && fs.existsSync(parent)) return parent;
+        }
+      } catch {} finally {
+        try { if (db) db.close(); } catch {}
+      }
+    }
+  }
+  return path.join(os.homedir(), "WorkBuddy");
+}
+
+function createPlaygroundWorkspaceDir() {
+  const root = resolvePlaygroundRootDir();
+  fs.mkdirSync(root, { recursive: true });
+  const pad2 = (n) => (n < 10 ? "0" + n : String(n));
+  let ts = Date.now();
+  for (let i = 0; i < 60; i++) {
+    const d = new Date(ts);
+    const stamp = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}-${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
+    const candidate = path.join(root, stamp);
+    if (!fs.existsSync(candidate)) {
+      fs.mkdirSync(candidate, { recursive: true });
+      return normalizeWsKey(candidate);
+    }
+    ts += 1000;
+  }
+  const fallback = path.join(root, `2099-01-01-00-00-${pad2(process.pid % 60)}`);
+  fs.mkdirSync(fallback, { recursive: true });
+  return normalizeWsKey(fallback);
+}
+
 function readDesktopDbSessions(forceFresh = false) {
   if (!fs.existsSync(WB_DB)) return { rows: [], excludedIds: new Set() };
   const stamp = getDbMtimeStamp();
@@ -865,6 +918,7 @@ function readPickerOptions(forceFresh = false) {
     contextWindows: [200000, 300000, 1000000],
     projects,
     unassigned,
+    playgroundRoot: resolvePlaygroundRootDir(),
   };
   cachedOptionsAt = now;
   cachedOptionsDbStamp = dbStamp;
@@ -1622,7 +1676,7 @@ function extractCompactHistoryContext(sessionId, opts = {}) {
 }
 
 function extractQueryParams(req) {
-  const empty = { workspace: "", key: "", conv: "", all: "", full: "", project: "", session_id: "", session_title: "", session_action: "", mode: "", model: "", effort: "", context_window: "", title: "", refresh: "", bind_id: "", message: "" };
+  const empty = { workspace: "", key: "", conv: "", all: "", full: "", project: "", session_id: "", session_title: "", session_action: "", playground: "", mode: "", model: "", effort: "", context_window: "", title: "", refresh: "", bind_id: "", message: "" };
   try {
     if (req && typeof req === "object") {
       if (req.query && typeof req.query === "object") {
@@ -1637,6 +1691,7 @@ function extractQueryParams(req) {
           session_id: q.session_id || "",
           session_title: q.session_title || "",
           session_action: q.session_action || "",
+          playground: q.playground != null ? String(q.playground) : "",
           mode: q.mode || "",
           model: q.model || "",
           effort: q.effort || "",
@@ -1659,6 +1714,7 @@ function extractQueryParams(req) {
           session_id: u.searchParams.get("session_id") || "",
           session_title: u.searchParams.get("session_title") || "",
           session_action: u.searchParams.get("session_action") || "",
+          playground: u.searchParams.get("playground") || "",
           mode: u.searchParams.get("mode") || "",
           model: u.searchParams.get("model") || "",
           effort: u.searchParams.get("effort") || "",
@@ -1680,6 +1736,7 @@ function extractQueryParams(req) {
         session_id: s(req.session_id),
         session_title: s(req.session_title),
         session_action: s(req.session_action),
+        playground: typeof req.playground === "string" ? req.playground : (req.playground === true ? "1" : ""),
         mode: s(req.mode),
         model: s(req.model),
         effort: s(req.effort),
@@ -1750,7 +1807,8 @@ function bindConversation(params) {
     // 优先级：显式 conv -> 近期聚焦对话 active-conv-focus.json(30min) -> 近期 /workbuddy 触发 last-conv.json(120s) -> workspace key
     const resolvedId = resolveActiveConvId(rawConv, { allowFocusConv: true, allowRecentLastConv: true });
     const conv = rawConv || (resolvedId ? ("conv-" + resolvedId) : "");
-    const wsRaw = String(params.workspace || "").trim();
+    const isNewPlayground = String(params.playground || "").trim() === "1" || String(params.workspace || "").trim() === "__new_playground__";
+    const wsRaw = isNewPlayground ? createPlaygroundWorkspaceDir() : String(params.workspace || "").trim();
     const normWs = normalizeWsKey(wsRaw);
     const targetKey = conv || normWs;
     if (!targetKey) {
@@ -1762,11 +1820,12 @@ function bindConversation(params) {
     const effort = isAgOnly ? "" : String(params.effort || "").trim();
     const ctxNum = Number(params.context_window || 0);
     const contextWindow = (!isAgOnly && Number.isSafeInteger(ctxNum) && ctxNum > 0) ? ctxNum : 0;
-    const sessionId = String(params.session_id || "").trim();
-    const sessionTitle = String(params.session_title || "").trim();
+    const sessionId = isNewPlayground ? "" : String(params.session_id || "").trim();
+    const sessionTitle = isNewPlayground ? "" : String(params.session_title || "").trim();
     const rawAction = String(params.session_action || "").trim().toLowerCase();
     const sessionAction = sessionId ? (rawAction === "fork" ? "fork" : "resume") : "new";
-    const project = String(params.project || "").trim() || (normWs ? path.basename(normWs) : "当前工作区");
+    const rawProject = String(params.project || "").trim();
+    const project = isNewPlayground ? "独立任务" : (rawProject || (normWs ? path.basename(normWs) : "当前工作区"));
     const bindingId = "bind-" + Date.now() + "-" + process.pid;
     const hist = extractCompactHistoryContext(sessionId, { workspace: normWs || wsRaw, isAgyOnly: isAgOnly });
 

@@ -1798,7 +1798,12 @@
     } else if (cfgState.projectValue === "__current__") {
       el.textContent = hostWorkspaceUri ? ("· 当前工作区（" + normalizePathText(hostWorkspaceUri) + "）") : "· 请选择或输入工作区路径";
     } else if (cfgState.projectValue === "__unassigned__") {
-      el.textContent = cfgState.sessionTitle ? ("· 独立任务：" + cfgState.sessionTitle) : "· 历史独立任务";
+      if (cfgState.sessionId) {
+        el.textContent = "· 独立任务：" + (cfgState.sessionTitle || cfgState.sessionId.slice(0, 8));
+      } else {
+        const pgRoot = (cfgOptionsCache && cfgOptionsCache.playgroundRoot) ? (" · " + cfgOptionsCache.playgroundRoot) : "";
+        el.textContent = "· 独立任务（新建 · 自动创建工作目录" + pgRoot + "）";
+      }
     } else if (cfgState.sessionId) {
       el.textContent = "· " + cfgState.projectName + " / " + (cfgState.sessionTitle || cfgState.sessionId.slice(0, 8));
     } else {
@@ -1874,17 +1879,23 @@
     const customActive = (cfgState.projectValue === "__custom__") ? " active" : "";
     html.push('<div class="cfg-group"><button type="button" class="cfg-group-head' + customActive + '" data-kind="custom"><span class="cfg-session-title">✎ 手动输入工作区路径…</span></button></div>');
 
-    if (unassigned.length > 0) {
+    const showUnassignedGroup = !q || unassigned.length > 0 || "独立任务新建".indexOf(q) !== -1 || "standalone".indexOf(q) !== -1;
+    if (showUnassignedGroup) {
       const unOpen = Boolean(q) || !!cfgExpandedGroups["__unassigned__"];
+      const unHasSel = (cfgState.projectValue === "__unassigned__");
       let unBlock = "";
       if (unOpen) {
-        unBlock = '<div class="cfg-group-children">' + unassigned.map(function (s) {
-          const sAct = (cfgState.projectValue === "__unassigned__" && cfgState.sessionId === s.id) ? " active" : "";
-          return '<button type="button" class="cfg-session-item' + sAct + '" data-kind="unassigned-session" data-sid="' + esc(s.id) + '" data-title="' + esc(s.title) + '" data-cwd="' + esc(s.cwd || "") + '" data-model="' + esc(s.model || "") + '" data-effort="' + esc(s.effort || "") + '" data-ctx="' + esc(s.contextWindow || "") + '" title="' + esc(s.title) + '">' +
-            '<span class="cfg-session-title">' + esc(s.title || s.id) + '</span><span class="cfg-session-time">' + esc(s.time || "") + "</span></button>";
-        }).join("") + "</div>";
+        const unNewAct = (unHasSel && !cfgState.sessionId) ? " active" : "";
+        const unItems = ['<button type="button" class="cfg-session-item' + unNewAct + '" data-kind="unassigned-new"><span class="cfg-session-title">+ 新建独立任务</span></button>'];
+        for (let u = 0; u < unassigned.length; u++) {
+          const s = unassigned[u];
+          const sAct = (unHasSel && cfgState.sessionId === s.id) ? " active" : "";
+          unItems.push('<button type="button" class="cfg-session-item' + sAct + '" data-kind="unassigned-session" data-sid="' + esc(s.id) + '" data-title="' + esc(s.title) + '" data-cwd="' + esc(s.cwd || "") + '" data-model="' + esc(s.model || "") + '" data-effort="' + esc(s.effort || "") + '" data-ctx="' + esc(s.contextWindow || "") + '" title="' + esc(s.title) + '">' +
+            '<span class="cfg-session-title">' + esc(s.title || s.id) + '</span><span class="cfg-session-time">' + esc(s.time || "") + "</span></button>");
+        }
+        unBlock = '<div class="cfg-group-children">' + unItems.join("") + "</div>";
       }
-      html.push('<div class="cfg-group"><button type="button" class="cfg-group-head" data-kind="toggle-unassigned"><span class="cfg-arrow">' + (unOpen ? "▾" : "▸") + '</span><span class="cfg-session-title">历史独立任务</span><span class="cfg-group-badge">' + unassigned.length + "</span></button>" + unBlock + "</div>");
+      html.push('<div class="cfg-group"><button type="button" class="cfg-group-head' + (unHasSel ? " has-sel" : "") + '" data-kind="toggle-unassigned"><span class="cfg-arrow">' + (unOpen ? "▾" : "▸") + '</span><span class="cfg-session-title">独立任务</span><span class="cfg-group-badge">' + unassigned.length + "</span></button>" + unBlock + "</div>");
     }
 
     if (projects.length > 0) {
@@ -1947,9 +1958,17 @@
           applySessionPrefill(b);
           optionsChanged = true;
         } else if (kind === "toggle-unassigned") {
-          cfgExpandedGroups["__unassigned__"] = !cfgExpandedGroups["__unassigned__"];
+          const nextOpen = !cfgExpandedGroups["__unassigned__"];
+          cfgExpandedGroups["__unassigned__"] = nextOpen;
+          if (nextOpen && cfgState.projectValue !== "__unassigned__") {
+            cfgState.projectValue = "__unassigned__"; cfgState.projectName = "独立任务";
+            cfgState.sessionId = ""; cfgState.sessionTitle = ""; cfgState.sessionCwd = "";
+          }
+        } else if (kind === "unassigned-new") {
+          cfgState.projectValue = "__unassigned__"; cfgState.projectName = "独立任务";
+          cfgState.sessionId = ""; cfgState.sessionTitle = ""; cfgState.sessionCwd = "";
         } else if (kind === "unassigned-session") {
-          cfgState.projectValue = "__unassigned__"; cfgState.projectName = "历史独立任务";
+          cfgState.projectValue = "__unassigned__"; cfgState.projectName = "独立任务";
           cfgState.sessionId = b.getAttribute("data-sid") || "";
           cfgState.sessionTitle = b.getAttribute("data-title") || "";
           cfgState.sessionCwd = b.getAttribute("data-cwd") || "";
@@ -2149,11 +2168,14 @@
 
   document.getElementById("cfgApplyBtn").addEventListener("click", async function (ev) {
     const customInput = (document.getElementById("cfgCustomPath").value || "").trim();
-    const bindWs = cfgState.projectValue === "__custom__"
-      ? customInput
-      : (cfgState.projectValue === "__current__"
-          ? normalizePathText(hostWorkspaceUri)
-          : (cfgState.projectValue === "__unassigned__" ? (cfgState.sessionCwd || normalizePathText(hostWorkspaceUri)) : cfgState.projectValue));
+    const isNewPlayground = (cfgState.projectValue === "__unassigned__" && !cfgState.sessionId);
+    const bindWs = isNewPlayground
+      ? "__new_playground__"
+      : (cfgState.projectValue === "__custom__"
+          ? customInput
+          : (cfgState.projectValue === "__current__"
+              ? normalizePathText(hostWorkspaceUri)
+              : (cfgState.projectValue === "__unassigned__" ? (cfgState.sessionCwd || normalizePathText(hostWorkspaceUri)) : cfgState.projectValue)));
     if (!bindWs) {
       document.getElementById("cfgStaleHint").textContent = "请先选择项目或输入工作区绝对路径。";
       document.getElementById("cfgStaleHint").style.display = "block";
@@ -2164,18 +2186,20 @@
     const mVal = cfgState.mode === "antigravity-only" ? "antigravity-only" : (customModel || cfgState.model);
     const eVal = cfgState.mode === "antigravity-only" ? "" : cfgState.effort;
     const cwVal = cfgState.mode === "antigravity-only" ? "" : (cfgState.contextWindow || "");
-    const sid = (cfgState.projectValue === "__custom__" || cfgState.projectValue === "__current__") ? "" : cfgState.sessionId;
-    const projLabel = cfgState.projectValue === "__custom__"
-      ? (bindWs.split(/[\\/]/).filter(Boolean).pop() || bindWs)
-      : (cfgState.projectValue === "__current__" ? (bindWs.split(/[\\/]/).filter(Boolean).pop() || "当前工作区") : cfgState.projectName);
+    const sid = (cfgState.projectValue === "__custom__" || cfgState.projectValue === "__current__" || isNewPlayground) ? "" : cfgState.sessionId;
+    const projLabel = isNewPlayground
+      ? "独立任务"
+      : (cfgState.projectValue === "__custom__"
+          ? (bindWs.split(/[\\/]/).filter(Boolean).pop() || bindWs)
+          : (cfgState.projectValue === "__current__" ? (bindWs.split(/[\\/]/).filter(Boolean).pop() || "当前工作区") : cfgState.projectName));
 
     document.getElementById("cfgDrawer").style.display = "none";
     applyingStartedAt = Math.floor(Date.now() / 1000);
     applyingPrevUpdatedAt = (lastData && lastData.state && lastData.state.status !== "exited") ? (lastData.state.updated_at || 0) : 0;
     document.getElementById("applyingKv").innerHTML =
       '<span class="k">项目</span><span class="v">' + esc(projLabel) + "</span>" +
-      '<span class="k">路径</span><span class="v mono">' + esc(bindWs) + "</span>" +
-      '<span class="k">会话</span><span class="v">' + esc(sid ? (cfgState.sessionTitle || sid.slice(0, 8)) : "新建会话") + "</span>";
+      '<span class="k">路径</span><span class="v mono">' + esc(isNewPlayground ? "自动创建独立任务目录…" : bindWs) + "</span>" +
+      '<span class="k">会话</span><span class="v">' + esc(sid ? (cfgState.sessionTitle || sid.slice(0, 8)) : (isNewPlayground ? "新建独立任务" : "新建会话")) + "</span>";
     document.getElementById("applyingChips").innerHTML = (mVal === "antigravity-only")
       ? '<span class="chip">仅用 Antigravity</span><span class="chip">不调用 WorkBuddy</span>'
       : '<span class="chip">' + esc(mVal || "默认模型") + '</span><span class="chip">' + esc(EFFORT_MAP[eVal] || eVal || "沿用默认") + "</span>";
@@ -2190,6 +2214,7 @@
       const qs = [];
       const convKey = getHostConvKey();
       if (convKey) qs.push("conv=" + encodeURIComponent(convKey));
+      if (isNewPlayground) qs.push("playground=1");
       qs.push("workspace=" + encodeURIComponent(bindWs));
       qs.push("project=" + encodeURIComponent(projLabel));
       if (sid) qs.push("session_id=" + encodeURIComponent(sid));
@@ -2203,7 +2228,10 @@
       const payload = (res && res.ok) ? await res.json() : null;
       if (payload && payload.ok) {
         syncedPayload = payload;
-        if (payload.key) pinnedTaskKey = payload.key;
+        if (payload.key) {
+          pinnedTaskKey = payload.key;
+          lastObservedFocusKey = payload.key;
+        }
         applyingStartedAt = 0;
         applyingPrevUpdatedAt = 0;
         lastFeedKey = "";
@@ -2211,10 +2239,11 @@
       }
     } catch (_) {}
 
+    const resolvedWs = (syncedPayload && syncedPayload.entry && syncedPayload.entry.workspace) || bindWs;
     const parts = [
       "/workbuddy [表单已选]",
       '项目="' + projLabel + '"',
-      '路径="' + bindWs + '"',
+      '路径="' + resolvedWs + '"',
       '会话ID="' + (sid || "") + '"',
       '会话名="' + (sid ? cfgState.sessionTitle : "") + '"',
       '模式="' + cfgState.mode + '"',
