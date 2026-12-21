@@ -2296,21 +2296,56 @@ function getWorkspaceDiff(workspaceParam) {
 
 let cachedGwQuota = null;
 let cachedGwQuotaAt = 0;
+let cachedTodayJsonl = null;
+let cachedTodayJsonlAt = 0;
+let cachedTodayJsonlDay = 0;
 
-function sumCreditJson(raw) {
-  if (!raw) return 0;
+function decodeUuidV7TimestampMs(key) {
+  const hex = String(key || "").trim().replace(/-/g, "").toLowerCase();
+  if (!/^[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$/.test(hex)) return null;
+  const ts = parseInt(hex.slice(0, 12), 16);
+  if (!Number.isFinite(ts) || ts < 1577836800000 || ts > 4102444800000) return null;
+  return ts;
+}
+
+function analyzeCreditJson(raw, startOfToday, startOf7d) {
+  const res = { total: 0, today: 0, d7: 0, hasTimestampedKeys: false, hasNonTimestampedKeys: false };
+  if (!raw) return res;
   try {
     const obj = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!obj || typeof obj !== "object") return 0;
-    let sum = 0;
-    for (const v of Object.values(obj)) {
+    if (!obj || typeof obj !== "object") return res;
+    let total = 0;
+    let today = 0;
+    let d7 = 0;
+    for (const [k, v] of Object.entries(obj)) {
       const n = Number(v);
-      if (Number.isFinite(n) && n > 0) sum += n;
+      if (!Number.isFinite(n) || n <= 0) continue;
+      total += n;
+      const ts = decodeUuidV7TimestampMs(k);
+      if (ts !== null) {
+        res.hasTimestampedKeys = true;
+        if (ts >= startOfToday) today += n;
+        if (ts >= startOf7d) d7 += n;
+      } else {
+        res.hasNonTimestampedKeys = true;
+      }
     }
-    return Math.round(sum * 100) / 100;
-  } catch {
-    return 0;
+    res.total = Math.round(total * 100) / 100;
+    res.today = Math.round(today * 100) / 100;
+    res.d7 = Math.round(d7 * 100) / 100;
+  } catch {}
+  return res;
+}
+
+function parseJsonlLineTimestampMs(obj) {
+  const rawTs = obj && (obj.timestamp ?? obj.createdAt ?? obj.ts);
+  if (typeof rawTs === "number") return Number.isFinite(rawTs) ? rawTs : NaN;
+  if (typeof rawTs === "string" && rawTs.trim()) {
+    const asNum = Number(rawTs);
+    if (Number.isFinite(asNum) && asNum > 1e11) return asNum;
+    return Date.parse(rawTs);
   }
+  return NaN;
 }
 
 function readJsonlUsageStats(sessionId) {
@@ -2338,7 +2373,7 @@ function readJsonlUsageStats(sessionId) {
       const rawCredit = Number((pd && pd.rawUsage && pd.rawUsage.credit) ?? (u && u.credit) ?? 0);
       if (Number.isFinite(rawCredit) && rawCredit > 0) {
         sessionCredits += rawCredit;
-        const tsNum = typeof obj.timestamp === "number" ? obj.timestamp : Date.parse(obj.timestamp || "");
+        const tsNum = parseJsonlLineTimestampMs(obj);
         if (Number.isFinite(tsNum) && tsNum >= startOfToday) todayCredits += rawCredit;
       }
       if (!u || typeof u !== "object") continue;
@@ -2377,8 +2412,73 @@ function readJsonlUsageStats(sessionId) {
   }
 }
 
-function readDbSessionUsage(sessionId) {
-  const out = { used: 0, size: 0, sessionCredits: 0, todayCredits: 0, todaySessions: 0, d7Credits: 0, allTimeCredits: 0, totalSessions: 0 };
+function readTodayJsonlCreditsBySession(startOfToday, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedTodayJsonl && cachedTodayJsonlDay === startOfToday && now - cachedTodayJsonlAt < 15000) {
+    return cachedTodayJsonl;
+  }
+  const bySession = new Map();
+  const seenRoots = new Set();
+  for (const root of SESSION_ROOTS) {
+    if (!root || !fs.existsSync(root)) continue;
+    let realRoot = root;
+    try { realRoot = fs.realpathSync(root); } catch {}
+    const rootKey = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
+    if (seenRoots.has(rootKey)) continue;
+    seenRoots.add(rootKey);
+    let projDirs = [];
+    try { projDirs = fs.readdirSync(realRoot, { withFileTypes: true }); } catch { continue; }
+    for (const pd of projDirs) {
+      if (!pd.isDirectory()) continue;
+      const fullPd = path.join(realRoot, pd.name);
+      let files = [];
+      try { files = fs.readdirSync(fullPd, { withFileTypes: true }); } catch { continue; }
+      for (const f of files) {
+        if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
+        const fp = path.join(fullPd, f.name);
+        let st;
+        try { st = fs.statSync(fp); } catch { continue; }
+        if (st.mtimeMs < startOfToday) continue;
+        const sid = f.name.slice(0, -6);
+        let raw = "";
+        try { raw = fs.readFileSync(fp, "utf8"); } catch { continue; }
+        let sToday = 0;
+        for (const line of raw.split(/\r?\n/)) {
+          if (!line || !line.startsWith("{") || (!line.includes("usage") && !line.includes("rawUsage"))) continue;
+          let obj;
+          try { obj = JSON.parse(line); } catch { continue; }
+          const pdObj = obj && obj.providerData && typeof obj.providerData === "object" ? obj.providerData : null;
+          const u = (pdObj && pdObj.usage) || (obj && obj.usage);
+          const rawCredit = Number((pdObj && pdObj.rawUsage && pdObj.rawUsage.credit) ?? (u && u.credit) ?? 0);
+          if (!Number.isFinite(rawCredit) || rawCredit <= 0) continue;
+          const tsNum = parseJsonlLineTimestampMs(obj);
+          if (Number.isFinite(tsNum) && tsNum >= startOfToday) sToday += rawCredit;
+        }
+        if (sToday > 0) {
+          const rounded = Math.round(sToday * 100) / 100;
+          bySession.set(sid, Math.max(bySession.get(sid) || 0, rounded));
+        }
+      }
+    }
+  }
+  cachedTodayJsonl = bySession;
+  cachedTodayJsonlAt = now;
+  cachedTodayJsonlDay = startOfToday;
+  return bySession;
+}
+
+function readDbSessionUsage(sessionId, startOfToday, startOf7d) {
+  const out = {
+    used: 0,
+    size: 0,
+    sessionCredits: 0,
+    todayCredits: 0,
+    todaySessions: 0,
+    todayBySession: new Map(),
+    d7Credits: 0,
+    allTimeCredits: 0,
+    totalSessions: 0,
+  };
   if (!fs.existsSync(WB_DB)) return out;
   const DatabaseSync = getDatabaseSync();
   if (!DatabaseSync) return out;
@@ -2387,31 +2487,44 @@ function readDbSessionUsage(sessionId) {
     db = new DatabaseSync(WB_DB, { readOnly: true });
     const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='session_usage'").get();
     if (!hasTable) return out;
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const startOf7d = now.getTime() - 7 * 24 * 3600 * 1000;
-    const allRows = db.prepare("SELECT session_id, used, size, updated_at, credit_json FROM session_usage").all();
+    const hasSessions = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'").get();
+    const sessCols = hasSessions ? new Set(db.prepare("PRAGMA table_info(sessions)").all().map((c) => String(c.name))) : new Set();
+    const canJoinLastAct = hasSessions && sessCols.has("id") && sessCols.has("last_activity_at");
+    const allRows = canJoinLastAct
+      ? db.prepare("SELECT u.session_id, u.used, u.size, u.updated_at, u.credit_json, s.last_activity_at FROM session_usage u LEFT JOIN sessions s ON s.id = u.session_id").all()
+      : db.prepare("SELECT session_id, used, size, updated_at, credit_json, NULL AS last_activity_at FROM session_usage").all();
     let todaySum = 0;
-    let todayCount = 0;
     let d7Sum = 0;
     let allSum = 0;
     for (const r of allRows) {
-      const c = sumCreditJson(r.credit_json);
-      allSum += c;
-      const upd = Number(r.updated_at || 0);
-      if (upd >= startOf7d) d7Sum += c;
-      if (upd >= startOfToday) {
-        todaySum += c;
-        todayCount++;
+      const sid = String(r.session_id || "").trim();
+      const stat = analyzeCreditJson(r.credit_json, startOfToday, startOf7d);
+      allSum += stat.total;
+      let rowToday = 0;
+      let rowD7 = 0;
+      if (stat.hasTimestampedKeys) {
+        // 真实 WorkBuddy credit_json 的 key 为 UUIDv7，按每轮真实时间戳统计，不被旧会话点开刷新污染
+        rowToday = stat.today;
+        rowD7 = stat.d7;
+      } else if (stat.hasNonTimestampedKeys) {
+        // 兼容非 UUIDv7 键：优先以 sessions.last_activity_at（而非容易被浏览刷新的 session_usage.updated_at）判定
+        const effTs = Number(r.last_activity_at || r.updated_at || 0);
+        if (effTs >= startOfToday) rowToday = stat.total;
+        if (effTs >= startOf7d) rowD7 = stat.total;
       }
-      if (sessionId && String(r.session_id) === sessionId) {
+      d7Sum += rowD7;
+      if (rowToday > 0 && sid) {
+        todaySum += rowToday;
+        out.todayBySession.set(sid, Math.max(out.todayBySession.get(sid) || 0, rowToday));
+      }
+      if (sessionId && sid === sessionId) {
         out.used = Number(r.used || 0);
         out.size = Number(r.size || 0);
-        out.sessionCredits = c;
+        out.sessionCredits = stat.total;
       }
     }
     out.todayCredits = Math.round(todaySum * 100) / 100;
-    out.todaySessions = todayCount;
+    out.todaySessions = out.todayBySession.size;
     out.d7Credits = Math.round(d7Sum * 100) / 100;
     out.allTimeCredits = Math.round(allSum * 100) / 100;
     out.totalSessions = allRows.length;
@@ -2477,13 +2590,29 @@ async function readGatewayTelemetry(forceRefresh = false) {
   return cachedGwQuota;
 }
 
-function computeCurrentTotalSpent(dbUsage, jsonlUsage) {
+function computeCurrentTotalSpent(dbUsage, jsonlUsage, todayJsonlMap, sessionId) {
   const dbSess = Number((dbUsage && dbUsage.sessionCredits) || 0);
   const jlSess = Number((jsonlUsage && jsonlUsage.sessionCredits) || 0);
-  const extraAcp = Math.max(0, Math.round((jlSess - dbSess) * 100) / 100);
+  const mergedToday = new Map();
+  if (dbUsage && dbUsage.todayBySession instanceof Map) {
+    for (const [sid, val] of dbUsage.todayBySession.entries()) {
+      if (val > 0) mergedToday.set(sid, val);
+    }
+  }
+  if (todayJsonlMap instanceof Map) {
+    for (const [sid, val] of todayJsonlMap.entries()) {
+      if (val > 0) mergedToday.set(sid, Math.max(mergedToday.get(sid) || 0, val));
+    }
+  }
+  if (sessionId && jsonlUsage && Number(jsonlUsage.todayCredits) > 0) {
+    mergedToday.set(sessionId, Math.max(mergedToday.get(sessionId) || 0, Number(jsonlUsage.todayCredits)));
+  }
+  let todaySum = 0;
+  for (const val of mergedToday.values()) todaySum += val;
   return {
     sessionCredits: Math.round(Math.max(dbSess, jlSess) * 100) / 100,
-    todayCredits: Math.round(((dbUsage && dbUsage.todayCredits) || 0) * 100 + extraAcp * 100) / 100,
+    todayCredits: Math.round(todaySum * 100) / 100,
+    todaySessions: mergedToday.size,
   };
 }
 
@@ -2494,10 +2623,15 @@ async function readUsageQuota(params) {
   const sessionId = String(params.session_id || st.session_id || st.session || "").trim();
   const force = params.refresh === "1" || params.refresh === "true";
 
-  const dbUsage = readDbSessionUsage(sessionId);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOf7d = now.getTime() - 7 * 24 * 3600 * 1000;
+
+  const dbUsage = readDbSessionUsage(sessionId, startOfToday, startOf7d);
   const jsonlUsage = readJsonlUsageStats(sessionId);
+  const todayJsonlMap = readTodayJsonlCreditsBySession(startOfToday, force);
   const gwTel = await readGatewayTelemetry(force);
-  const totals = computeCurrentTotalSpent(dbUsage, jsonlUsage);
+  const totals = computeCurrentTotalSpent(dbUsage, jsonlUsage, todayJsonlMap, sessionId);
 
   const ctxUsed = (jsonlUsage && jsonlUsage.latestInput) || dbUsage.used || 0;
   const boundCw = Number(st.context_window || 0);
@@ -2514,7 +2648,7 @@ async function readUsageQuota(params) {
     credits: {
       session: totals.sessionCredits,
       today: totals.todayCredits,
-      todaySessions: dbUsage.todaySessions,
+      todaySessions: totals.todaySessions,
     },
     gatewayTokens: gwTel.tokenUsageByModel || null,
     updatedAt: Date.now(),

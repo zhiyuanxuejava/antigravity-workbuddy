@@ -460,6 +460,16 @@ if (fs.existsSync(serverPath)) {
       ].join("\n"), "utf8");
       fs.writeFileSync(path.join(projDir, sidDeleted + ".jsonl"), JSON.stringify({ type: "message", role: "user", content: [{ type: "input_text", text: "已删除测试会话" }] }) + "\n", "utf8");
       fs.writeFileSync(path.join(projDir, sidArchived + ".jsonl"), JSON.stringify({ type: "message", role: "user", content: [{ type: "input_text", text: "已归档测试会话" }] }) + "\n", "utf8");
+      // 模拟另一个今天通过 ACP 跑出的会话：同时包含昨天的 99 积分和今天的 15.03 积分（只应计入 15.03）
+      const sidAcpOther = "44444444-5555-6666-7777-888888888888";
+      const nowForTest = Date.now();
+      const oldTs30d = nowForTest - 30 * 24 * 3600 * 1000;
+      const oldTs2d = nowForTest - 2 * 24 * 3600 * 1000;
+      const makeUuidV7 = (ms, tail) => ms.toString(16).padStart(12, "0") + "7000" + "9" + tail.padEnd(15, "0").slice(0, 15);
+      fs.writeFileSync(path.join(projDir, sidAcpOther + ".jsonl"), [
+        JSON.stringify({ type: "message", role: "assistant", timestamp: oldTs2d, providerData: { rawUsage: { credit: 99.0 } } }),
+        JSON.stringify({ type: "message", role: "assistant", timestamp: nowForTest, providerData: { rawUsage: { credit: 15.03 } } }),
+      ].join("\n") + "\n", "utf8");
 
       try {
         const { DatabaseSync } = await import("node:sqlite");
@@ -474,10 +484,16 @@ if (fs.existsSync(serverPath)) {
         fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(sid, "C:/repo/demo", "u1", "正常活跃会话", null, "completed", nowMs, nowMs, nowMs, null, 0, 0, "deepseek-v4.1-flash", "enabled", 300000);
         fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(sidDeleted, "C:/repo/demo", "u1", "已删除会话", null, "completed", nowMs, nowMs, nowMs, nowMs, 0, 0, null, null, null);
         fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(sidArchived, "C:/repo/demo", "u1", "已归档会话", null, "archived", nowMs, nowMs, nowMs, null, 0, 0, null, null, null);
+        fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run("sid-old-viewed", "C:/repo/demo", "u1", "旧会话被点开", null, "completed", oldTs30d, nowMs, oldTs30d, null, 0, 0, null, null, null);
+        fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run("sid-multi-day", "C:/repo/demo", "u1", "跨天会话", null, "completed", oldTs2d, nowMs, nowMs, null, 0, 0, null, null, null);
         fakeDb.exec(`CREATE TABLE session_usage (
           session_id TEXT PRIMARY KEY, used INTEGER, size INTEGER, updated_at INTEGER, credit_json TEXT
         )`);
         fakeDb.prepare("INSERT INTO session_usage VALUES (?,?,?,?,?)").run(sid, 40000, 1000000, nowMs, JSON.stringify({ t1: 4.25 }));
+        // 旧会话被桌面端点开刷新 updated_at=nowMs，但 credit_json 里的 UUIDv7 是 30 天前的 2391.69 -> 绝不能计入今日
+        fakeDb.prepare("INSERT INTO session_usage VALUES (?,?,?,?,?)").run("sid-old-viewed", 1000, 1000000, nowMs, JSON.stringify({ [makeUuidV7(oldTs30d, "1")]: 2391.69 }));
+        // 跨天会话含 2 天前的 80.0 与今天的 3.5 -> 只应计入今天的 3.5
+        fakeDb.prepare("INSERT INTO session_usage VALUES (?,?,?,?,?)").run("sid-multi-day", 2000, 1000000, nowMs, JSON.stringify({ [makeUuidV7(oldTs2d, "2")]: 80.0, [makeUuidV7(nowMs, "3")]: 3.5 }));
         fakeDb.close();
       } catch {}
 
@@ -513,7 +529,18 @@ if (fs.existsSync(serverPath)) {
         check("/api/bind 支持 session_action=fork", b2.entry && b2.entry.session_action === "fork" && b2.entry.mode === "fork", JSON.stringify(b2.entry));
 
         const q2 = await (await fetch(`http://127.0.0.1:${port2}/api/quota?session_id=${sid}&refresh=1`)).json();
-        check("/api/quota 返回真实上下文占用、Token 缓存率与今日积分统计", q2.ok === true && q2.context.used === 40000 && q2.context.pct === 4 && q2.credits.session === 4.25 && q2.credits.today === 4.25 && q2.tokens.cacheHitPct === 75, JSON.stringify(q2));
+        // 今日应精确等于 4.25(sid) + 3.5(sid-multi-day今日) + 15.03(sidAcpOther今日) = 22.78，共 3 个活跃会话（严禁计入 30 天前 2391.69 和 2 天前 80+99）
+        check(
+          "/api/quota 按 UUIDv7 与 JSONL 行级时间戳精确统计今日消耗（排除旧会话历史积分，汇总多会话今日增量）",
+          q2.ok === true &&
+            q2.context.used === 40000 &&
+            q2.context.pct === 4 &&
+            q2.credits.session === 4.25 &&
+            Math.abs(q2.credits.today - 22.78) < 0.01 &&
+            q2.credits.todaySessions === 3 &&
+            q2.tokens.cacheHitPct === 75,
+          JSON.stringify(q2)
+        );
 
         const st2 = await (await fetch(`http://127.0.0.1:${port2}/api/status?key=${encodeURIComponent(b2.key)}`)).json();
         const items2 = (st2.transcript && st2.transcript.items) || [];
