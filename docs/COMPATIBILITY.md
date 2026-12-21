@@ -5,7 +5,7 @@
 | Platform | Verification Status | Environment | Verified Flows |
 | --- | --- | --- | --- |
 | **Windows 10/11** | **E2E + Automated CI Verified** | PowerShell 5.1 / `pwsh` 7, Node.js 22+, WorkBuddy `5.13+` (`codebuddy-lite-wb.mjs`), Git Bash | Installer (`install.ps1`), `doctor`, isolated persistent login, ACP `execute`/`review`/`resume`/`fork`, multi-conversation A/B auto-reconnect, sidecar console rich rendering, `cleanup-worktree`, `-Uninstall` |
-| **macOS** | **Automated CI Verified** | GitHub Actions `macos-15` (Bash + Node.js 22+) | `install.sh --dry-run` / install / `--uninstall`, `run-workbuddy.sh` regression suite, sidecar `server.mjs` + `index.html` smoke suite, `wb-gateway.mjs` & `telemetry-hook.mjs` unit tests |
+| **macOS** | **Full Parity + CI Verified** | macOS (Apple Silicon / Intel), default Bash 3.2 + Node.js 22+, GitHub Actions `macos-15` | `install.sh` (POSIX path/flag rewrite, absolute Node pinning in `hooks.json`, Homebrew/nvm discovery, `lsof` sidecar stop), `run-workbuddy.sh` full parity (`doctor` CLI/bundle checks, dual POSIX/PS flags, `--worktree`, `fork` history import, `--structured`/`--schema`, `--last`/`--base`/`--adversarial`, Git diff summary), `wb-gateway.mjs` (`WorkBuddy.app` + Spotlight `mdfind` + `Application Support` DB fallback), sidecar `server.mjs` process-tree stop & temp-dir filtering |
 | **Linux (Ubuntu)** | **Automated CI Verified** | GitHub Actions `ubuntu-latest` (Bash + Node.js 22+) | `install.sh --dry-run` / install / `--uninstall`, `run-workbuddy.sh` regression suite, sidecar & gateway smoke suite |
 
 ---
@@ -77,4 +77,8 @@ git checkout <tag>
 
 1. **Cold-start latency**: Starting a workspace gateway for the first time takes roughly 6–12 seconds; subsequent turns, hot-switches, and resumes reuse the running gateway in seconds.
 2. **Windows 8.3 short paths**: Workspace paths under `%TEMP%` or short-name directories are normalized with `GetLongPathNameW` before matching projects and sessions.
-3. **Custom WorkBuddy install locations**: Automatically discovered on Windows via standard directories, Windows Uninstall registry entries, or running WorkBuddy process paths; can also be overridden explicitly with `WORKBUDDY_HOME` or `WORKBUDDY_CLI_BIN`.
+3. **Custom WorkBuddy install locations**:
+   - **Windows**: Automatically discovered via standard directories, Windows Uninstall registry entries, or running WorkBuddy process paths.
+   - **macOS**: Automatically discovered via `/Applications/WorkBuddy.app/Contents`, `~/Applications/WorkBuddy.app/Contents`, Spotlight (`mdfind`), or running `WorkBuddy.app` process paths. If `workbuddy.db` is stored under `~/Library/Application Support/WorkBuddy/` instead of `~/.workbuddy/`, the gateway and console automatically fall back to it.
+   - Any location can be overridden explicitly via `WORKBUDDY_HOME`, `WORKBUDDY_CLI_BIN`, or `WORKBUDDY_CONFIG_DIR`.
+4. **macOS Dock-launched Antigravity & Node.js PATH**: On macOS, GUI apps launched from Dock often do not inherit Homebrew (`/opt/homebrew/bin`) or `nvm` paths. `install.sh` automatically discovers Node.js across `PATH`, Homebrew, `nvm`, and `~/.workbuddy/binaries/node`, and pins the absolute Node binary path into the installed `hooks.json` so `PreInvocation` hooks run reliably. `run-workbuddy.sh` also accepts both POSIX (`--conv-id`) and PowerShell (`-ConvId`) flags and stays compatible with macOS default Bash 3.2.

@@ -486,6 +486,7 @@ if (fs.existsSync(serverPath)) {
         fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(sidArchived, "C:/repo/demo", "u1", "已归档会话", null, "archived", nowMs, nowMs, nowMs, null, 0, 0, null, null, null);
         fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run("sid-old-viewed", "C:/repo/demo", "u1", "旧会话被点开", null, "completed", oldTs30d, nowMs, oldTs30d, null, 0, 0, null, null, null);
         fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run("sid-multi-day", "C:/repo/demo", "u1", "跨天会话", null, "completed", oldTs2d, nowMs, nowMs, null, 0, 0, null, null, null);
+        fakeDb.prepare("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run("sid-mac-tmp", "/var/folders/ab/cd/T/wb-probe", "u1", "mac临时探测", null, "completed", nowMs, nowMs, nowMs, null, 0, 0, null, null, null);
         fakeDb.exec(`CREATE TABLE session_usage (
           session_id TEXT PRIMARY KEY, used INTEGER, size INTEGER, updated_at INTEGER, credit_json TEXT
         )`);
@@ -571,10 +572,11 @@ if (fs.existsSync(serverPath)) {
         for (const p of (opt2.projects || [])) for (const s of (p.sessions || [])) { optIds.push(s.id); if (s.id === sid) targetSessionObj = s; }
         for (const s of (opt2.unassigned || [])) { optIds.push(s.id); if (s.id === sid) targetSessionObj = s; }
         check(
-          "/api/options 过滤已删/归档、读取新标题且透出 model/effort/contextWindow 供点击预填",
+          "/api/options 过滤已删/归档/mac临时目录、读取新标题且透出 model/effort/contextWindow 供点击预填",
           optIds.includes(sid) &&
             !optIds.includes(sidDeleted) &&
             !optIds.includes(sidArchived) &&
+            !optIds.includes("sid-mac-tmp") &&
             targetSessionObj &&
             targetSessionObj.title === "重命名落库验证" &&
             targetSessionObj.model === "deepseek-v4.1-flash" &&
@@ -677,14 +679,16 @@ if (fs.existsSync(serverPath)) {
       const pDenyBashMut = gwMod.decideAcpPermission({ options: [{ optionId: "allow" }, { optionId: "reject" }], toolCall: { _meta: { "codebuddy.ai/toolName": "Bash" }, rawInput: { command: "rm -rf dist && echo x > a.txt" } } }, "plan");
       const pExecTest = gwMod.decideAcpPermission({ options: [{ optionId: "allow" }, { optionId: "reject" }], toolCall: { _meta: { "codebuddy.ai/toolName": "Bash" }, rawInput: { command: "npm test" } } }, "acceptEdits");
       const pExecDanger = gwMod.decideAcpPermission({ options: [{ optionId: "allow" }, { optionId: "reject" }], toolCall: { _meta: { "codebuddy.ai/toolName": "Bash" }, rawInput: { command: "git reset --hard HEAD~1" } } }, "acceptEdits");
+      const pAllowMacRo = gwMod.decideAcpPermission({ options: [{ optionId: "allow" }, { optionId: "reject" }], toolCall: { _meta: { "codebuddy.ai/toolName": "Bash" }, rawInput: { command: "sw_vers && uname -m && git rev-list --count HEAD" } } }, "plan");
       check(
-        "ACP 权限策略在 plan 放行只读命令、拦截写工具/写命令，在 execute 放行测试并拦截危险 git",
+        "ACP 权限策略在 plan 放行只读命令（含 macOS 与 git rev-list）、拦截写工具/写命令，在 execute 放行测试并拦截危险 git",
         pAllowRo.allow === true && pAllowRo.optionId === "allow" &&
+          pAllowMacRo.allow === true && pAllowMacRo.optionId === "allow" &&
           pDenyWrite.allow === false && pDenyWrite.optionId === "reject" &&
           pDenyBashMut.allow === false && pDenyBashMut.optionId === "reject" &&
           pExecTest.allow === true && pExecTest.optionId === "allow" &&
           pExecDanger.allow === false && pExecDanger.optionId === "reject",
-        JSON.stringify({ pAllowRo, pDenyWrite, pDenyBashMut, pExecTest, pExecDanger })
+        JSON.stringify({ pAllowRo, pAllowMacRo, pDenyWrite, pDenyBashMut, pExecTest, pExecDanger })
       );
 
       // 5d2) 多步 usage_update 双事件累计积分防覆写
@@ -783,9 +787,20 @@ if (fs.existsSync(serverPath)) {
         });
         const j1 = JSON.parse(out1);
         const bannerText = j1 && j1.injectSteps && j1.injectSteps[0] && j1.injectSteps[0].systemMessage && j1.injectSteps[0].systemMessage.systemMessage;
+        const expectedRunner = process.platform === "win32" ? "run-workbuddy.ps1" : "run-workbuddy.sh";
+        const expectedConvFlag = process.platform === "win32" ? "-ConvId" : "--conv-id";
         check(
-          "telemetry-hook 零 Token 注入完成横幅与 A 对话自动重连上下文且不含 user_markdown",
-          Boolean(bannerText && bannerText.includes("WorkBuddy 执行完成") && bannerText.includes("12.5") && bannerText.includes("WorkBuddy 协同自动重连") && bannerText.includes("sid-a") && !out1.includes("user_markdown")),
+          "telemetry-hook 零 Token 注入完成横幅与按平台适配的 A 对话自动重连上下文且不含 user_markdown",
+          Boolean(
+            bannerText &&
+              bannerText.includes("WorkBuddy 执行完成") &&
+              bannerText.includes("12.5") &&
+              bannerText.includes("WorkBuddy 协同自动重连") &&
+              bannerText.includes("sid-a") &&
+              bannerText.includes(expectedRunner) &&
+              bannerText.includes(expectedConvFlag) &&
+              !out1.includes("user_markdown")
+          ),
           out1
         );
         const out2 = execFileSync(process.execPath, [hookPath], {

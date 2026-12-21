@@ -420,7 +420,7 @@
       <input type="text" class="cfg-input" id="cfgSearchInput" placeholder="搜索空间或任务名称…" style="margin-bottom:5px;" />
       <div class="cfg-tree" id="cfgTree"><div class="diff-note">正在加载空间与历史任务…</div></div>
       <div id="cfgCustomPathWrap" style="display:none;margin-top:6px;">
-        <input type="text" class="cfg-input" id="cfgCustomPath" placeholder="输入工作区绝对路径，例如 D:\repo\my-app" />
+        <input type="text" class="cfg-input" id="cfgCustomPath" placeholder="输入工作区绝对路径，例如 /Users/you/repo 或 D:\repo\my-app" />
       </div>
       <div id="cfgSessionActionWrap" style="display:none;margin-top:6px;">
         <div class="cfg-mode-seg" id="cfgSessionActionSeg" style="margin-bottom:0;">
@@ -771,7 +771,7 @@
     // Inline code spans (preserve file path inside backticks as clickable chip if absolute path)
     s = s.replace(/`([^`\n]+)`/g, function (_, code) {
       const rawCode = unescHtml(code);
-      if (/^(?:[A-Za-z]:[\\/][^\s<>"]+|\/(?:Users|home|var|tmp|private|Applications|opt|etc)\/[^\s<>"]+)$/.test(rawCode) && rawCode.length >= 5) {
+      if (/^(?:[A-Za-z]:[\\/][^\s<>"]+|\/(?:Users|home|var|tmp|private|Applications|opt|etc|Volumes)\/[^\s<>"]+)$/.test(rawCode) && rawCode.length >= 5) {
         return hold(renderPathChip(rawCode));
       }
       return hold('<code class="md-code">' + code + "</code>");

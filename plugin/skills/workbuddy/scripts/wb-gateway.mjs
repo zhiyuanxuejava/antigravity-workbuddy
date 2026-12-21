@@ -96,6 +96,17 @@ function wbConfigDir() {
   return process.env.WORKBUDDY_CONFIG_DIR || path.join(os.homedir(), ".workbuddy");
 }
 
+export function resolveDesktopDbPath(explicitPath) {
+  if (explicitPath) return explicitPath;
+  const primary = path.join(wbConfigDir(), "workbuddy.db");
+  if (fs.existsSync(primary) || process.env.WORKBUDDY_CONFIG_DIR) return primary;
+  if (process.platform === "darwin") {
+    const appSupportDb = path.join(os.homedir(), "Library", "Application Support", "WorkBuddy", "workbuddy.db");
+    if (fs.existsSync(appSupportDb)) return appSupportDb;
+  }
+  return primary;
+}
+
 function cbHomeDir() {
   return process.env.WORKBUDDY_CB_HOME || path.join(stateRootDir(), "cbhome");
 }
@@ -213,6 +224,38 @@ function discoverWindowsWorkBuddyHomes() {
   return roots;
 }
 
+function discoverDarwinWorkBuddyHomes() {
+  const roots = [];
+  const add = (p) => {
+    const clean = String(p || "").trim();
+    if (clean && !roots.includes(clean)) roots.push(clean);
+  };
+  add("/Applications/WorkBuddy.app/Contents");
+  add(path.join(os.homedir(), "Applications", "WorkBuddy.app", "Contents"));
+  // Discover custom macOS install locations via Spotlight (mdfind) or running WorkBuddy process.
+  try {
+    const md = spawnSync("mdfind", ["kMDItemFSName == 'WorkBuddy.app'"], { encoding: "utf8", timeout: 2000 });
+    if (md.status === 0 && md.stdout) {
+      for (const ln of String(md.stdout).split(/\r?\n/)) {
+        const appPath = ln.trim();
+        if (appPath && appPath.endsWith(".app") && fs.existsSync(path.join(appPath, "Contents"))) {
+          add(path.join(appPath, "Contents"));
+        }
+      }
+    }
+  } catch {}
+  try {
+    const ps = spawnSync("ps", ["-ax", "-o", "command="], { encoding: "utf8", timeout: 1500 });
+    if (ps.status === 0 && ps.stdout) {
+      for (const ln of String(ps.stdout).split(/\r?\n/)) {
+        const m = ln.match(/(\/[^\n]*?WorkBuddy\.app\/Contents)\b/i);
+        if (m && m[1] && fs.existsSync(m[1])) add(m[1]);
+      }
+    }
+  } catch {}
+  return roots;
+}
+
 export function resolveCli() {
   const candidates = [];
   if (process.env.WORKBUDDY_CLI_BIN) candidates.push(process.env.WORKBUDDY_CLI_BIN);
@@ -223,8 +266,7 @@ export function resolveCli() {
   };
   if (process.env.WORKBUDDY_HOME) addHome(process.env.WORKBUDDY_HOME);
   if (process.platform === "darwin") {
-    addHome("/Applications/WorkBuddy.app/Contents");
-    addHome(path.join(os.homedir(), "Applications", "WorkBuddy.app", "Contents"));
+    for (const r of discoverDarwinWorkBuddyHomes()) addHome(r);
   } else if (process.platform === "win32") {
     for (const r of discoverWindowsWorkBuddyHomes()) addHome(r);
   } else {
@@ -1052,10 +1094,11 @@ export function isSafeReadOnlyBashCommand(cmd) {
   const safeSimple = new Set([
     "ls", "dir", "cat", "head", "tail", "wc", "find", "rg", "grep", "egrep", "fgrep",
     "pwd", "echo", "stat", "file", "tree", "which", "where", "type", "sort", "uniq", "cut", "tr",
+    "uname", "sw_vers", "basename", "dirname", "realpath", "readlink",
     "get-content", "get-childitem", "select-string", "test-path", "true",
   ]);
   const safeGitSubs = new Set([
-    "status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "blame",
+    "status", "diff", "log", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame",
     "describe", "shortlog", "grep", "merge-base", "cat-file", "for-each-ref", "name-rev",
   ]);
   for (const seg of segments) {
@@ -2263,7 +2306,7 @@ async function cmdSyncDb(args) {
   const sessionId = String(args.session || "").trim();
   const cwd = normalizeDesktopCwd(args.cwd || "");
   if (!sessionId || !cwd) fail("BAD_ARGS", "sync-db requires --session and --cwd", {}, 2);
-  const dbPath = args.db || path.join(wbConfigDir(), "workbuddy.db");
+  const dbPath = resolveDesktopDbPath(args.db);
   if (!fs.existsSync(dbPath)) {
     emit({ ok: true, skipped: true, reason: "db_missing", dbPath });
     return;
@@ -2366,7 +2409,7 @@ async function cmdSyncDb(args) {
 }
 
 async function cmdExcludedSessions(args) {
-  const dbPath = args.db || path.join(wbConfigDir(), "workbuddy.db");
+  const dbPath = resolveDesktopDbPath(args.db);
   if (!fs.existsSync(dbPath)) { emit({ ok: true, excluded: [] }); return; }
   let DatabaseSync;
   try { ({ DatabaseSync } = await import("node:sqlite")); } catch (e) {
@@ -2392,6 +2435,10 @@ async function cmdExcludedSessions(args) {
 
 async function cmdAuthStatus(args) {
   const cli = resolveCli();
+  const cliExists = Boolean(cli && fs.existsSync(cli));
+  const cliRoot = cliExists ? path.dirname(path.dirname(path.resolve(cli))) : "";
+  const hasLiteBundle = Boolean(cliRoot && fs.existsSync(path.join(cliRoot, "dist", "codebuddy-lite-wb.mjs")));
+  const hasHeadlessBundle = Boolean(cliRoot && fs.existsSync(path.join(cliRoot, "dist", "codebuddy-headless.js")));
   const canPersist = supportsAuthFilePathOverride(cli);
   const authFile = resolveIsolatedAuthFile();
   const fileCheck = hasValidIsolatedAuthFile(authFile);
@@ -2413,6 +2460,10 @@ async function cmdAuthStatus(args) {
 
   emit({
     ok: true,
+    cliPath: cliExists ? path.resolve(cli) : "",
+    cliExists,
+    hasLiteBundle,
+    hasHeadlessBundle,
     loggedIn,
     canPersist,
     authFile,
@@ -2448,7 +2499,7 @@ async function cmdCapabilities(args) {
   } catch {}
 
   // 3) distinct models from workbuddy.db + projects snapshot
-  const dbPath = args.db || path.join(wbConfigDir(), "workbuddy.db");
+  const dbPath = resolveDesktopDbPath(args.db);
   const projects = [];
   if (fs.existsSync(dbPath)) {
     try {

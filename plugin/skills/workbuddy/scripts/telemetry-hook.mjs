@@ -129,7 +129,10 @@ function formatReconnectContext(convKey, run) {
     ? "首轮 fork 分叉"
     : (sid ? "ACP 原位续聊（resume）" : "新建会话（execute）");
   const tier = [model || "默认模型", effort || "默认思考", cw ? `ctx=${cw}` : ""].filter(Boolean).join(" / ");
-  return `[WorkBuddy 协同自动重连 · ${convKey}] 项目=${proj} (${ws}) | 会话=${sessDesc} | 方式=${actionHint} | 档位=${tier}（本对话已持久绑定且与其他对话严格隔离，无需用户重新点「应用配置」；请直接沿用本绑定与 -ConvId "${convKey}" 调用 run-workbuddy.ps1，若网关离线会自动按需重连）`;
+  const runnerHint = process.platform === "win32"
+    ? `-ConvId "${convKey}" 调用 run-workbuddy.ps1`
+    : `--conv-id "${convKey}" 调用 run-workbuddy.sh`;
+  return `[WorkBuddy 协同自动重连 · ${convKey}] 项目=${proj} (${ws}) | 会话=${sessDesc} | 方式=${actionHint} | 档位=${tier}（本对话已持久绑定且与其他对话严格隔离，无需用户重新点「应用配置」；请直接沿用本绑定与 ${runnerHint}，若网关离线会自动按需重连）`;
 }
 
 function appendTelemetryWithRotation(record) {

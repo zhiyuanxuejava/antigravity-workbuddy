@@ -33,7 +33,16 @@ function getDatabaseSync() {
 }
 
 const WB_HOME = process.env.WORKBUDDY_CONFIG_DIR || path.join(os.homedir(), ".workbuddy");
-const WB_DB = path.join(WB_HOME, "workbuddy.db");
+function resolveDesktopDbPath() {
+  const primary = path.join(WB_HOME, "workbuddy.db");
+  if (fs.existsSync(primary) || process.env.WORKBUDDY_CONFIG_DIR) return primary;
+  if (process.platform === "darwin") {
+    const appSupportDb = path.join(os.homedir(), "Library", "Application Support", "WorkBuddy", "workbuddy.db");
+    if (fs.existsSync(appSupportDb)) return appSupportDb;
+  }
+  return primary;
+}
+const WB_DB = resolveDesktopDbPath();
 const PROJECTS_DIR = path.join(WB_HOME, "projects");
 const STATE_DIR = process.env.WORKBUDDY_STATE_DIR || path.join(WB_HOME, "antigravity-workbuddy");
 const CBHOME_DIR = process.env.WORKBUDDY_CB_HOME || path.join(STATE_DIR, "cbhome");
@@ -632,8 +641,17 @@ function isNoiseOrProbeSession(title, cwd) {
   const t = String(title || "").trim();
   if (t.startsWith("You are the Principal Software E")) return true;
   if (/^只回答一个词[：:\s]*ok$/i.test(t)) return true;
-  const c = String(cwd || "").replace(/\//g, "\\").toLowerCase();
-  if (c && (c.includes("\\appdata\\local\\temp\\") || c.includes("\\.workbuddy\\antigravity-workbuddy"))) return true;
+  const c = String(cwd || "").replace(/\\/g, "/").toLowerCase();
+  if (
+    c &&
+    (c.includes("/appdata/local/temp/") ||
+      c.includes("/.workbuddy/antigravity-workbuddy") ||
+      c === "/tmp" ||
+      c.startsWith("/tmp/") ||
+      c.startsWith("/private/tmp/") ||
+      c.startsWith("/var/folders/") ||
+      c.startsWith("/private/var/folders/"))
+  ) return true;
   return false;
 }
 
@@ -2067,6 +2085,8 @@ function stopRunningTask(params) {
         if (process.platform === "win32") {
           try { execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", timeout: 3000, windowsHide: true }); } catch {}
         } else {
+          // 级联终止 bash 执行器拉起的子进程（如 node wb-gateway.mjs run），避免 macOS/Linux 残留孤儿进程
+          try { execFileSync("pkill", ["-TERM", "-P", String(pid)], { stdio: "ignore", timeout: 2000 }); } catch {}
           try { process.kill(pid, "SIGTERM"); } catch {}
         }
       }
@@ -2714,8 +2734,14 @@ function resolveAgentApiCommand() {
     } catch {}
     return { exe: batPath, prefix: [] };
   }
-  const unixBin = path.join(os.homedir(), ".gemini", "antigravity", "bin", "agentapi");
-  if (fs.existsSync(unixBin)) return { exe: unixBin, prefix: [] };
+  const unixCandidates = [
+    path.join(os.homedir(), ".gemini", "antigravity", "bin", "agentapi"),
+    "/opt/homebrew/bin/agentapi",
+    "/usr/local/bin/agentapi",
+  ];
+  for (const cand of unixCandidates) {
+    if (fs.existsSync(cand)) return { exe: cand, prefix: [] };
+  }
   return { exe: "agentapi", prefix: [] };
 }
 
