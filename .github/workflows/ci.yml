@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unix-tests:
+    name: Unix Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check bash syntax
+        run: |
+          bash -n install.sh
+          bash -n plugin/skills/workbuddy/scripts/run-workbuddy.sh
+          bash -n tests/test-run-workbuddy.sh
+      - name: Run docs and privacy checks
+        run: python3 tests/check-docs.py
+      - name: Run console, gateway and hook smoke suite
+        run: node tests/console-smoke.mjs
+      - name: Run Bash runner and installer regression tests
+        run: bash tests/test-run-workbuddy.sh
+
+  windows-tests:
+    name: Windows Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run docs and privacy checks
+        run: python tests/check-docs.py
+      - name: Run console, gateway and hook smoke suite
+        run: node tests/console-smoke.mjs
+      - name: Run PowerShell runner regression tests
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests/test-run-workbuddy.ps1

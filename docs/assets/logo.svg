@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Antigravity x WorkBuddy">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#EEEDFE" stroke="#534AB7" stroke-width="1.5"/>
+  <path d="M18 42 L32 18 L46 42" fill="none" stroke="#534AB7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="46" r="4.5" fill="#0F6E56"/>
+</svg>

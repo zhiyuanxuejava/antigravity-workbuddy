@@ -1,0 +1,17 @@
+{
+  "display_name": "WorkBuddy 控制台",
+  "description": "实时查看 /workbuddy 锁定的项目、会话、模型与思考深度，运行耗时与改动摘要，以及 WorkBuddy 网关写锁状态。",
+  "command": "node",
+  "args": ["server.mjs"],
+  "restart_policy": "on-failure",
+  "has_web_ui": true,
+  "ui_config": {
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "WorkBuddy 控制台"
+      }
+    ]
+  }
+}

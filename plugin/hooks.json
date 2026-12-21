@@ -1,0 +1,11 @@
+{
+  "workbuddy-telemetry": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node skills/workbuddy/scripts/telemetry-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

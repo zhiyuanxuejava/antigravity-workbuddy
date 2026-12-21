@@ -1,0 +1,30 @@
+{
+  "_note": "默认建议模型列表；运行时自动合并 ACP live-capabilities.json、workbuddy.db 历史模型与 ~/.workbuddy/models.json 自定义模型，界面亦支持手填任意模型 ID。",
+  "cliVersion": "5.13+",
+  "models": [
+    "fast-model",
+    "balanced-model",
+    "deep-model",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.2",
+    "kimi-k3.1-pro",
+    "kimi-k3-1",
+    "kimi-k2.8-preview",
+    "minimax-m4",
+    "minimax-m4-highspeed",
+    "minimax-m3.1-flash",
+    "mimo-v2.6-pro",
+    "step-5",
+    "step-5-preview",
+    "hy4std",
+    "hy4flash",
+    "hy4flash-free",
+    "hy4free",
+    "hy3",
+    "space-bunny"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "workbuddy-collaborator",
+  "displayName": "Antigravity × WorkBuddy 协同 (/workbuddy)",
+  "description": "让 Antigravity 聊需求、定方案、终审，WorkBuddy (CodeBuddy Agent) 改代码、跑测试、现场自验证。支持 WorkBuddy 5.13+ 独立持久化登录与面板内一键登录、ACP 原位续聊/热切模型思考与上下文/多图直传/写锁队列投递、完整工具与思考过程富渲染、零 Token 后台完成横幅、多对话严格隔离与 Windows/macOS/Linux 全平台运行。",
+  "version": "0.5.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/workbuddy",
+    "/workbuddy 帮我先聊清需求定方案，拍板后交给 WorkBuddy 改代码跑测试",
+    "/workbuddy 导入 WorkBuddy 历史并转交 Antigravity 继续",
+    "/workbuddy 登录"
+  ]
+}
