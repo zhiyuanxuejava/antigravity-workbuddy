@@ -801,6 +801,101 @@ if (fs.existsSync(serverPath)) {
       } finally {
         try { fs.rmSync(hookState, { recursive: true, force: true }); } catch {}
       }
+
+      // ---- 7) wb-gateway resolveSpaceIdForCwd + sync-db space_id 分组解析与回填 ----
+      const spaceTmp = fs.mkdtempSync(path.join(os.tmpdir(), "wb-space-smoke-"));
+      try {
+        const { DatabaseSync } = await import("node:sqlite");
+        const spaceDbPath = path.join(spaceTmp, "workbuddy.db");
+        const sdb = new DatabaseSync(spaceDbPath);
+        sdb.exec(`CREATE TABLE spaces (
+          id TEXT PRIMARY KEY, name TEXT, primary_folder_path TEXT, create_folder_path TEXT,
+          status TEXT, deleted_at INTEGER, created_at INTEGER, updated_at INTEGER, last_activity_at INTEGER
+        )`);
+        sdb.exec(`CREATE TABLE space_folders (
+          space_id TEXT, path TEXT, sort_order INTEGER, type TEXT, display_name TEXT
+        )`);
+        sdb.exec(`CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, cwd TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT, custom_title TEXT,
+          status TEXT NOT NULL DEFAULT 'completed', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          last_activity_at INTEGER, deleted_at INTEGER, is_playground INTEGER NOT NULL DEFAULT 0,
+          source_mode TEXT, is_background_automation INTEGER, mode TEXT, model TEXT, permission_mode TEXT,
+          use_sandbox_cli INTEGER, addon_selection TEXT, context_window INTEGER, thought_level TEXT,
+          transport TEXT NOT NULL DEFAULT 'local', unread INTEGER NOT NULL DEFAULT 0, space_id TEXT
+        )`);
+        const projANative = path.join(spaceTmp, "proj-a");
+        const projAStored = process.platform === "win32" ? projANative.replace(/\//g, "\\") : (projANative + "/");
+        sdb.prepare("INSERT INTO spaces VALUES ('sp-active','proj-a',NULL,?,'active',-1,10,10,10)").run(projAStored);
+        sdb.prepare("INSERT INTO spaces VALUES ('sp-win','proj-win',NULL,?,'active',-1,10,10,10)").run("C:\\repo\\win-demo");
+        sdb.prepare("INSERT INTO spaces VALUES ('sp-deleted','proj-del',NULL,?,'active',1700000000000,10,10,10)").run("C:\\repo\\proj-del");
+        sdb.prepare("INSERT INTO spaces VALUES ('sp-folder','proj-b',NULL,NULL,'active',NULL,10,10,10)").run();
+        sdb.prepare("INSERT INTO space_folders VALUES ('sp-folder','/workspace/proj-b/',0,'local','proj-b')").run();
+        sdb.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground,space_id) VALUES ('s-sibling','/workspace/proj-c','u1','sib','completed',1,1,0,'sp-active')").run();
+        sdb.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground,space_id) VALUES ('s-keep',?,'u1','keep','completed',1,1,0,'sp-custom')").run(projANative.replace(/\\/g, "/"));
+        sdb.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground,space_id) VALUES ('s-orphan',?,'u1','orphan','completed',1,1,0,NULL)").run(projANative.replace(/\\/g, "/"));
+
+        const rSpace = gwMod.resolveSpaceIdForCwd(sdb, "c:/repo/win-demo/");
+        const rDel = gwMod.resolveSpaceIdForCwd(sdb, "C:/repo/proj-del");
+        const rFolder = gwMod.resolveSpaceIdForCwd(sdb, "/workspace/proj-b");
+        const rSib = gwMod.resolveSpaceIdForCwd(sdb, "/workspace/proj-c");
+        check(
+          "resolveSpaceIdForCwd 支持 spaces 归一化路径匹配、跳过已删分组、space_folders 与同 cwd 会话兜底",
+          rSpace === "sp-win" && rDel === null && rFolder === "sp-folder" && rSib === "sp-active",
+          JSON.stringify({ rSpace, rDel, rFolder, rSib })
+        );
+        sdb.close();
+
+        const syncNew = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-new-1", "--cwd", projANative, "--title", "新会话", "--db", spaceDbPath], { encoding: "utf8" }).trim());
+        const syncOrphan = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-orphan", "--cwd", projANative, "--db", spaceDbPath], { encoding: "utf8" }).trim());
+        const syncKeep = JSON.parse(execFileSync(process.execPath, [gwPath, "sync-db", "--session", "s-keep", "--cwd", projANative, "--db", spaceDbPath], { encoding: "utf8" }).trim());
+        const vdb = new DatabaseSync(spaceDbPath, { readOnly: true });
+        const rowNew = vdb.prepare("SELECT space_id FROM sessions WHERE id = 's-new-1'").get();
+        const rowOrphan = vdb.prepare("SELECT space_id FROM sessions WHERE id = 's-orphan'").get();
+        const rowKeep = vdb.prepare("SELECT space_id FROM sessions WHERE id = 's-keep'").get();
+        vdb.close();
+        check(
+          "sync-db 新建写入 space_id、自动回填缺失 space_id 且不覆盖已有分组",
+          syncNew.ok === true && rowNew && rowNew.space_id === "sp-active" &&
+            syncOrphan.ok === true && rowOrphan && rowOrphan.space_id === "sp-active" &&
+            syncKeep.ok === true && rowKeep && rowKeep.space_id === "sp-custom",
+          JSON.stringify({ syncNew, rowNew, syncOrphan, rowOrphan, syncKeep, rowKeep })
+        );
+      } finally {
+        try { fs.rmSync(spaceTmp, { recursive: true, force: true }); } catch {}
+      }
+
+      // ---- 8) wb-gateway formatHeartbeatLine 后台心跳进度格式化 ----
+      const hbBase = 1700000000000;
+      const hbActive = gwMod.formatHeartbeatLine({
+        startedAt: hbBase,
+        lastActivityAt: hbBase + 117000,
+        thoughtTurns: 12,
+        toolCalls: 25,
+        textChars: 340,
+        credit: 1.25,
+        lastTool: "Grep",
+      }, hbBase + 125000);
+      const hbIdle = gwMod.formatHeartbeatLine({
+        startedAt: hbBase,
+        lastActivityAt: hbBase,
+        thoughtTurns: 0,
+        toolCalls: 0,
+        textChars: 0,
+        credit: 0,
+        lastTool: "",
+      }, hbBase + 75000);
+      check(
+        "formatHeartbeatLine 正确格式化活跃心跳与静默告警",
+        hbActive.startsWith("==> [WorkBuddy] 运行中 2m05s |") &&
+          hbActive.includes("思考 12") &&
+          hbActive.includes("工具 25") &&
+          hbActive.includes("输出 340 字") &&
+          hbActive.includes("累计 1.25 积分") &&
+          hbActive.includes("最近: Grep (8s 前)") &&
+          hbIdle.startsWith("==> [WorkBuddy] 运行中 1m15s |") &&
+          hbIdle.includes("静默 75s"),
+        JSON.stringify({ hbActive, hbIdle })
+      );
     } finally {
       child.kill("SIGTERM");
       try { fs.rmSync(tmpState, { recursive: true, force: true }); } catch {}

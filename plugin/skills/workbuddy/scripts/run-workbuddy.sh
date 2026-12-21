@@ -668,7 +668,8 @@ EOF
       process.stdout.write(JSON.stringify(patch));
     ' "$MODE" "$WORKSPACE" "$STARTED_AT" "$STAMP" "$$" "$EVENTS_FILE" "$EFF_MODEL" "$EFF_EFFORT" "$EFF_CTX" "$EFF_SESSION" "$SESSION_TITLE")"
 
-    GW_ARGS=("run" "--port" "$gw_port" "--password" "$gw_pass" "--cwd" "$WORKSPACE" "--mode" "$ACP_MODE" "--text-file" "$PROMPT_FILE" "--events" "$EVENTS_FILE" "--out" "$OUT_LAST" "--timeout-ms" "$((TIMEOUT_SECONDS * 1000))")
+    HB_MS="${WORKBUDDY_HEARTBEAT_MS:-25000}"
+    GW_ARGS=("run" "--port" "$gw_port" "--password" "$gw_pass" "--cwd" "$WORKSPACE" "--mode" "$ACP_MODE" "--text-file" "$PROMPT_FILE" "--events" "$EVENTS_FILE" "--out" "$OUT_LAST" "--timeout-ms" "$((TIMEOUT_SECONDS * 1000))" "--heartbeat-ms" "$HB_MS")
     if [[ "$MODE" == "resume" && -n "$EFF_SESSION" ]]; then GW_ARGS+=("--session" "$EFF_SESSION"); fi
     [[ -n "$EFF_MODEL" ]] && GW_ARGS+=("--model" "$EFF_MODEL")
     [[ -n "$EFF_EFFORT" ]] && GW_ARGS+=("--effort" "$EFF_EFFORT")

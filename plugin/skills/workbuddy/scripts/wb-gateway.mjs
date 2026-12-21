@@ -16,7 +16,7 @@
  *   health            --port n --password p
  *   run               --port n --password p --text-file f --events f --out f [--cwd dir] [--session id]
  *                     [--model m] [--effort e] [--context-window n] [--mode m] [--image path ...]
- *                     [--no-queue-on-lock] [--legacy-runs] [--timeout-ms n]
+ *                     [--heartbeat-ms n] [--no-queue-on-lock] [--legacy-runs] [--timeout-ms n]
  *   sync-db           --session id --cwd dir [--title t] [--model m] [--effort e] [--context-window n] [--status s] [--db path]
  *   excluded-sessions [--db path]
  *   auth-status       [--port n --password p]
@@ -1714,6 +1714,31 @@ export function finalizeAccumulatedCredit(acc) {
   return Math.round(total * 100) / 100;
 }
 
+export function formatHeartbeatLine(state, nowMs = Date.now()) {
+  const startedAt = Number(state && state.startedAt) || nowMs;
+  const lastActivityAt = Number(state && state.lastActivityAt) || startedAt;
+  const elapsedSec = Math.max(0, Math.round((nowMs - startedAt) / 1000));
+  const idleSec = Math.max(0, Math.round((nowMs - lastActivityAt) / 1000));
+  const elapsedStr = elapsedSec >= 60
+    ? `${Math.floor(elapsedSec / 60)}m${String(elapsedSec % 60).padStart(2, "0")}s`
+    : `${elapsedSec}s`;
+  const thoughts = Number((state && state.thoughtTurns) || 0);
+  const tools = Number((state && state.toolCalls) || 0);
+  const textChars = Number((state && state.textChars) || 0);
+  const credit = Number((state && state.credit) || 0);
+  const lastTool = String((state && state.lastTool) || "").trim();
+  const parts = [`思考 ${thoughts}`, `工具 ${tools}`];
+  if (textChars > 0) parts.push(`输出 ${textChars} 字`);
+  if (credit > 0) parts.push(`累计 ${credit} 积分`);
+  let tail = "";
+  if (idleSec >= 60) {
+    tail = ` | 静默 ${idleSec}s`;
+  } else if (lastTool) {
+    tail = ` | 最近: ${lastTool} (${idleSec}s 前)`;
+  }
+  return `==> [WorkBuddy] 运行中 ${elapsedStr} | ${parts.join(" · ")}${tail}`;
+}
+
 async function acpRunCore(args) {
   const port = Number(args.port);
   const password = args.password;
@@ -1909,74 +1934,132 @@ async function acpRunCore(args) {
   const finalBlocks = imgCheck.blocks.slice();
   finalBlocks[0] = { type: "text", text: effectivePrompt };
 
-  const acc = { text: [], thinking: [], tools: [], toolCallIds: new Set(), errors: [], usage: null, creditAcc: createCreditAccumulator(), permissionDecisions: [], sessionId: sessionId, toolCalls: 0 };
+  const acc = {
+    text: [],
+    thinking: [],
+    tools: [],
+    toolCallIds: new Set(),
+    errors: [],
+    usage: null,
+    creditAcc: createCreditAccumulator(),
+    permissionDecisions: [],
+    sessionId: sessionId,
+    toolCalls: 0,
+    thoughtTurns: 0,
+    inThought: false,
+    textChars: 0,
+    lastTool: "",
+    lastActivityAt: Date.now(),
+  };
   const effectiveMode = cfgOutcome.applied.mode || mode || "acceptEdits";
-  const promptRes = await acpRpc(
-    port,
-    password,
-    connId,
-    {
-      jsonrpc: "2.0",
-      id: "prompt-1",
-      method: "session/prompt",
-      params: {
-        sessionId: sessionId,
-        prompt: finalBlocks,
+  const hbRaw = Number(args["heartbeat-ms"] !== undefined ? args["heartbeat-ms"] : (process.env.WORKBUDDY_HEARTBEAT_MS || 0));
+  const heartbeatMs = Number.isFinite(hbRaw) && hbRaw >= 1000 ? Math.min(hbRaw, 300000) : 0;
+  let hbTimer = null;
+  if (heartbeatMs > 0) {
+    hbTimer = setInterval(() => {
+      const line = formatHeartbeatLine({
+        startedAt,
+        lastActivityAt: acc.lastActivityAt,
+        thoughtTurns: acc.thoughtTurns,
+        toolCalls: acc.toolCallIds.size || acc.tools.length,
+        textChars: acc.textChars,
+        credit: finalizeAccumulatedCredit(acc.creditAcc),
+        lastTool: acc.lastTool,
+      });
+      try { process.stderr.write(line + "\n"); } catch (_) {}
+    }, heartbeatMs);
+    if (typeof hbTimer.unref === "function") hbTimer.unref();
+  }
+  let promptRes;
+  try {
+    promptRes = await acpRpc(
+      port,
+      password,
+      connId,
+      {
+        jsonrpc: "2.0",
+        id: "prompt-1",
+        method: "session/prompt",
+        params: {
+          sessionId: sessionId,
+          prompt: finalBlocks,
+        },
       },
-    },
-    {
-      timeoutMs: timeoutMs,
-      onServerRequest: async (reqObj) => {
-        const method = String(reqObj.method || "");
-        if (/request_permission/i.test(method)) {
-          const decision = decideAcpPermission(reqObj.params || {}, effectiveMode);
-          acc.permissionDecisions.push({ method, toolName: decision.toolName, allow: decision.allow, optionId: decision.optionId, reason: decision.reason });
-          writeEv("permission", { reqId: reqObj.id, method, ...decision });
-          await acpSendResponse(port, password, connId, reqObj.id, {
-            outcome: { outcome: "selected", optionId: decision.optionId },
-          });
-        } else {
-          // 其他未知服务端请求返回 cancelled，防止流式通道无限期阻塞
-          await acpSendResponse(port, password, connId, reqObj.id, { outcome: { outcome: "cancelled" } });
-        }
-      },
-      onEvent: (evName, obj) => {
-        const upd = obj && obj.params && obj.params.update;
-        if (upd && typeof upd === "object") {
-          const kind = upd.sessionUpdate || upd.type || "";
-          if (kind === "agent_message_chunk") {
-            const t = (upd.content && upd.content.text) || upd.text || "";
-            if (t) acc.text.push(t);
-          } else if (kind === "agent_thought_chunk" || kind === "agent_thought") {
-            const t = (upd.content && upd.content.text) || upd.text || "";
-            if (t) acc.thinking.push(t);
-          } else if (kind === "tool_call" || upd.toolCall) {
-            const callId = upd.toolCallId || (upd.toolCall && upd.toolCall.id) || ("t-" + acc.tools.length);
-            if (!acc.toolCallIds.has(callId)) {
-              acc.toolCallIds.add(callId);
-              acc.tools.push(upd);
-            }
-          } else if (kind === "usage_update") {
-            const meta = upd._meta && typeof upd._meta === "object" ? upd._meta : null;
-            const rawU = upd.usage || (meta && meta.usage) || null;
-            if (rawU && typeof rawU === "object") {
-              const inT = Number(rawU.inputTokens ?? rawU.prompt_tokens ?? 0);
-              const outT = Number(rawU.outputTokens ?? rawU.completion_tokens ?? 0);
-              const totT = Number(rawU.totalTokens ?? rawU.total_tokens ?? (inT + outT));
-              const cacheT = Number(rawU.prompt_cache_hit_tokens ?? rawU.cachedReadTokens ?? 0);
-              acc.usage = { inputTokens: inT, outputTokens: outT, totalTokens: totT, cachedTokens: cacheT };
-            }
-            ingestUsageUpdateCredit(acc.creditAcc, upd);
-          } else if (kind === "model_update" && Array.isArray(upd.availableModels)) {
-            captureCapabilitiesFromAcpResult({ result: { availableModels: upd.availableModels, currentModelId: upd.currentModelId } });
+      {
+        timeoutMs: timeoutMs,
+        onServerRequest: async (reqObj) => {
+          acc.lastActivityAt = Date.now();
+          const method = String(reqObj.method || "");
+          if (/request_permission/i.test(method)) {
+            const decision = decideAcpPermission(reqObj.params || {}, effectiveMode);
+            acc.permissionDecisions.push({ method, toolName: decision.toolName, allow: decision.allow, optionId: decision.optionId, reason: decision.reason });
+            writeEv("permission", { reqId: reqObj.id, method, ...decision });
+            await acpSendResponse(port, password, connId, reqObj.id, {
+              outcome: { outcome: "selected", optionId: decision.optionId },
+            });
+          } else {
+            // 其他未知服务端请求返回 cancelled，防止流式通道无限期阻塞
+            await acpSendResponse(port, password, connId, reqObj.id, { outcome: { outcome: "cancelled" } });
           }
-          if (kind !== "session_info_update" && kind !== "available_commands_update") {
-            writeEv(evName, obj);
+        },
+        onEvent: (evName, obj) => {
+          const upd = obj && obj.params && obj.params.update;
+          if (upd && typeof upd === "object") {
+            const kind = upd.sessionUpdate || upd.type || "";
+            if (kind === "agent_message_chunk") {
+              const t = (upd.content && upd.content.text) || upd.text || "";
+              if (t) {
+                acc.inThought = false;
+                acc.text.push(t);
+                acc.textChars += t.length;
+                acc.lastActivityAt = Date.now();
+              }
+            } else if (kind === "agent_thought_chunk" || kind === "agent_thought") {
+              const t = (upd.content && upd.content.text) || upd.text || "";
+              if (t) {
+                if (!acc.inThought) {
+                  acc.thoughtTurns++;
+                  acc.inThought = true;
+                }
+                acc.thinking.push(t);
+                acc.lastActivityAt = Date.now();
+              }
+            } else if (kind === "tool_call" || upd.toolCall) {
+              acc.inThought = false;
+              acc.lastActivityAt = Date.now();
+              const tMeta = upd._meta && typeof upd._meta === "object" ? upd._meta : null;
+              const tName = String((tMeta && tMeta["codebuddy.ai/toolName"]) || (upd.toolCall && upd.toolCall.name) || upd.title || upd.name || "tool").trim().slice(0, 32);
+              if (tName) acc.lastTool = tName;
+              const callId = upd.toolCallId || (upd.toolCall && upd.toolCall.id) || ("t-" + acc.tools.length);
+              if (!acc.toolCallIds.has(callId)) {
+                acc.toolCallIds.add(callId);
+                acc.tools.push(upd);
+              }
+            } else if (kind === "usage_update") {
+              acc.lastActivityAt = Date.now();
+              const meta = upd._meta && typeof upd._meta === "object" ? upd._meta : null;
+              const rawU = upd.usage || (meta && meta.usage) || null;
+              if (rawU && typeof rawU === "object") {
+                const inT = Number(rawU.inputTokens ?? rawU.prompt_tokens ?? 0);
+                const outT = Number(rawU.outputTokens ?? rawU.completion_tokens ?? 0);
+                const totT = Number(rawU.totalTokens ?? rawU.total_tokens ?? (inT + outT));
+                const cacheT = Number(rawU.prompt_cache_hit_tokens ?? rawU.cachedReadTokens ?? 0);
+                acc.usage = { inputTokens: inT, outputTokens: outT, totalTokens: totT, cachedTokens: cacheT };
+              }
+              ingestUsageUpdateCredit(acc.creditAcc, upd);
+            } else if (kind === "model_update" && Array.isArray(upd.availableModels)) {
+              captureCapabilitiesFromAcpResult({ result: { availableModels: upd.availableModels, currentModelId: upd.currentModelId } });
+            }
+            if (kind !== "session_info_update" && kind !== "available_commands_update") {
+              writeEv(evName, obj);
+            }
           }
-        }
-      },
-    }
-  );
+        },
+      }
+    );
+  } finally {
+    if (hbTimer) clearInterval(hbTimer);
+  }
 
   acc.toolCalls = acc.toolCallIds.size || acc.tools.length;
   const finalText = acc.text.join("");
@@ -2079,6 +2162,99 @@ function deriveTitleFromJsonl(sessionId, cwd) {
   return "Antigravity 协同任务";
 }
 
+function normalizeSpacePathKey(rawPath) {
+  let s = String(rawPath || "").trim();
+  if (!s) return "";
+  s = s.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!s) return "/";
+  if (process.platform === "win32" || /^[a-zA-Z]:(?:\/|$)/.test(s)) {
+    s = s.toLowerCase();
+  }
+  return s;
+}
+
+export function resolveSpaceIdForCwd(db, cwd, sessionCols) {
+  const targetKey = normalizeSpacePathKey(cwd);
+  if (!targetKey || !db) return null;
+  const cols = sessionCols || new Set(db.prepare("PRAGMA table_info(sessions)").all().map((r) => String(r.name)));
+  if (!cols.has("space_id")) return null;
+
+  const tables = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name))
+  );
+  const activeSpaceIds = new Set();
+  let totalSpacesCount = 0;
+
+  // 1) 优先匹配 spaces 表的 primary_folder_path / create_folder_path
+  if (tables.has("spaces")) {
+    try {
+      const cntRow = db.prepare("SELECT COUNT(*) AS c FROM spaces").get();
+      totalSpacesCount = Number((cntRow && cntRow.c) || 0);
+      const sCols = new Set(db.prepare("PRAGMA table_info(spaces)").all().map((r) => String(r.name)));
+      if (sCols.has("id")) {
+        const sel = ["id"];
+        if (sCols.has("primary_folder_path")) sel.push("primary_folder_path");
+        if (sCols.has("create_folder_path")) sel.push("create_folder_path");
+        const whereParts = [];
+        if (sCols.has("deleted_at")) whereParts.push("(deleted_at IS NULL OR deleted_at <= 0)");
+        if (sCols.has("status")) whereParts.push("LOWER(COALESCE(status, 'active')) NOT IN ('deleted', 'archived')");
+        const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+        const orderCandidates = ["last_activity_at", "updated_at", "created_at"].filter((c) => sCols.has(c));
+        const orderSql = orderCandidates.length ? `ORDER BY COALESCE(${orderCandidates.join(", ")}, 0) DESC` : "";
+        const rows = db.prepare(`SELECT ${sel.join(", ")} FROM spaces ${whereSql} ${orderSql}`).all();
+        for (const r of rows) {
+          const sid = String(r.id || "").trim();
+          if (!sid) continue;
+          activeSpaceIds.add(sid);
+          const p1 = normalizeSpacePathKey(r.primary_folder_path);
+          const p2 = normalizeSpacePathKey(r.create_folder_path);
+          if ((p1 && p1 === targetKey) || (p2 && p2 === targetKey)) {
+            return sid;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 2) 次选匹配 space_folders.path（spaces 非空时仅接受活跃分组）
+  if (tables.has("space_folders")) {
+    try {
+      const fCols = new Set(db.prepare("PRAGMA table_info(space_folders)").all().map((r) => String(r.name)));
+      if (fCols.has("space_id") && fCols.has("path")) {
+        const orderSql = fCols.has("sort_order") ? "ORDER BY COALESCE(sort_order, 0) ASC" : "";
+        const rows = db.prepare(`SELECT space_id, path FROM space_folders ${orderSql}`).all();
+        for (const r of rows) {
+          const sid = String(r.space_id || "").trim();
+          if (!sid) continue;
+          if (totalSpacesCount > 0 && !activeSpaceIds.has(sid)) continue;
+          if (normalizeSpacePathKey(r.path) === targetKey) {
+            return sid;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 3) 兜底：复用同 cwd 活跃会话的非空 space_id
+  try {
+    const whereParts = ["space_id IS NOT NULL", "space_id != ''"];
+    if (cols.has("deleted_at")) whereParts.push("deleted_at IS NULL");
+    const orderCandidates = ["last_activity_at", "updated_at", "created_at"].filter((c) => cols.has(c));
+    const orderSql = orderCandidates.length ? `ORDER BY COALESCE(${orderCandidates.join(", ")}, 0) DESC` : "";
+    const rows = db.prepare(`SELECT cwd, space_id FROM sessions WHERE ${whereParts.join(" AND ")} ${orderSql}`).all();
+    for (const r of rows) {
+      const sid = String(r.space_id || "").trim();
+      if (!sid) continue;
+      if (totalSpacesCount > 0 && !activeSpaceIds.has(sid)) continue;
+      if (normalizeSpacePathKey(r.cwd) === targetKey) {
+        return sid;
+      }
+    }
+  } catch (_) {}
+
+  return null;
+}
+
 async function cmdSyncDb(args) {
   if (process.env.WORKBUDDY_SYNC_DESKTOP_DB === "0") {
     emit({ ok: true, skipped: true, reason: "disabled_by_env" });
@@ -2116,7 +2292,9 @@ async function cmdSyncDb(args) {
     const effort = typeof args.effort === "string" ? args.effort.trim() : "";
     const rawCw = Number(args["context-window"] || 0);
     const contextWindow = Number.isSafeInteger(rawCw) && rawCw > 0 ? rawCw : 0;
-    const existing = db.prepare("SELECT id, title, deleted_at, status FROM sessions WHERE id = ?").get(sessionId);
+    const selectCols = ["id", "title", "deleted_at", "status"];
+    if (cols.has("space_id")) selectCols.push("space_id");
+    const existing = db.prepare(`SELECT ${selectCols.join(", ")} FROM sessions WHERE id = ?`).get(sessionId);
 
     if (existing) {
       if (existing.deleted_at !== null && existing.deleted_at !== undefined) {
@@ -2129,15 +2307,25 @@ async function cmdSyncDb(args) {
       if (cols.has("model") && model) { sets.push("model = ?"); vals.push(model); }
       if (cols.has("thought_level") && effort) { sets.push("thought_level = ?"); vals.push(effort); }
       if (cols.has("context_window") && contextWindow > 0) { sets.push("context_window = ?"); vals.push(contextWindow); }
+      let effectiveSpaceId = cols.has("space_id") ? String(existing.space_id || "").trim() : "";
+      if (cols.has("space_id") && !effectiveSpaceId) {
+        const resolvedSpaceId = resolveSpaceIdForCwd(db, cwd, cols);
+        if (resolvedSpaceId) {
+          sets.push("space_id = ?");
+          vals.push(resolvedSpaceId);
+          effectiveSpaceId = resolvedSpaceId;
+        }
+      }
       vals.push(sessionId);
       db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
-      emit({ ok: true, action: "updated", sessionId, cwd, title: existing.title || "" });
+      emit({ ok: true, action: "updated", sessionId, cwd, title: existing.title || "", spaceId: effectiveSpaceId || null });
       return;
     }
 
     const sample = db.prepare("SELECT user_id FROM sessions WHERE user_id IS NOT NULL AND user_id != '' ORDER BY updated_at DESC LIMIT 1").get();
     const userId = (sample && sample.user_id) || "local";
     const title = (typeof args.title === "string" && args.title.trim()) ? args.title.trim().slice(0, 60) : deriveTitleFromJsonl(sessionId, cwd);
+    const resolvedSpaceId = resolveSpaceIdForCwd(db, cwd, cols);
 
     const record = {
       id: sessionId,
@@ -2162,12 +2350,13 @@ async function cmdSyncDb(args) {
       thought_level: effort || "high",
       transport: "local",
       unread: 0,
+      space_id: resolvedSpaceId || null,
     };
     const insertCols = Object.keys(record).filter((k) => cols.has(k));
     const placeholders = insertCols.map(() => "?").join(", ");
     const values = insertCols.map((k) => record[k]);
     db.prepare(`INSERT OR IGNORE INTO sessions (${insertCols.join(", ")}) VALUES (${placeholders})`).run(...values);
-    emit({ ok: true, action: "inserted", sessionId, cwd, title });
+    emit({ ok: true, action: "inserted", sessionId, cwd, title, spaceId: resolvedSpaceId || null });
   } catch (e) {
     emit({ ok: false, code: "SYNC_DB_FAILED", error: String(e.message || e) });
     process.exit(1);

@@ -255,11 +255,36 @@ if ($script:CliBin) { $env:WORKBUDDY_CLI_BIN = $script:CliBin }
 # ---------------------------------------------------------------- 网关调用
 
 function Invoke-Gw {
-  param([string[]]$GwArgs)
+  param(
+    [string[]]$GwArgs,
+    [switch]$StreamProgress
+  )
   if (-not $script:NodeBin) { throw "NODE_NOT_FOUND: 未找到可用的 node。" }
-  $raw = & $script:NodeBin $GwScript @GwArgs 2>$null
-  $code = $LASTEXITCODE
-  $text = ($raw | Out-String).Trim()
+  if ($StreamProgress) {
+    $stdoutLines = [System.Collections.Generic.List[string]]::new()
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+      & $script:NodeBin $GwScript @GwArgs 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+          $msg = $_.ToString().TrimEnd("`r", "`n")
+          if ($msg -and $msg.StartsWith("==> [WorkBuddy]")) {
+            Write-Output $msg
+          }
+        } else {
+          [void]$stdoutLines.Add([string]$_)
+        }
+      }
+      $code = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    $text = ($stdoutLines -join "`n").Trim()
+  } else {
+    $raw = & $script:NodeBin $GwScript @GwArgs 2>$null
+    $code = $LASTEXITCODE
+    $text = ($raw | Out-String).Trim()
+  }
   $obj = $null
   if ($text) {
     try { $obj = $text | ConvertFrom-Json } catch {}
@@ -1298,6 +1323,7 @@ function Invoke-AgentTask([string]$Kind) {
     }
     Set-RunEntry $runningFields
 
+    $hbMs = if ($env:WORKBUDDY_HEARTBEAT_MS -and ($env:WORKBUDDY_HEARTBEAT_MS -match '^\d+$')) { $env:WORKBUDDY_HEARTBEAT_MS } else { "25000" }
     $gwArgs = @(
       "run",
       "--port", [string]$gw.port,
@@ -1307,7 +1333,8 @@ function Invoke-AgentTask([string]$Kind) {
       "--text-file", $promptFile,
       "--events", $eventsFile,
       "--out", (Join-Path $runDir ("wb-last-" + $stamp + ".md")),
-      "--timeout-ms", [string]($TimeoutSeconds * 1000)
+      "--timeout-ms", [string]($TimeoutSeconds * 1000),
+      "--heartbeat-ms", $hbMs
     )
     if ($acpResumeSession) { $gwArgs += @("--session", $acpResumeSession) }
     if ($effectiveModel) { $gwArgs += @("--model", $effectiveModel) }
@@ -1316,7 +1343,7 @@ function Invoke-AgentTask([string]$Kind) {
     if ($NoQueueOnLock) { $gwArgs += "--no-queue-on-lock" }
     foreach ($imgPath in $resolvedImages) { $gwArgs += @("--image", $imgPath) }
 
-    $r = Invoke-Gw $gwArgs
+    $r = Invoke-Gw $gwArgs -StreamProgress
     $durationS = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $startedAt
 
     if ($r.obj -and $r.obj.authRequired) {

@@ -192,22 +192,31 @@ T "wb-gateway 未知命令退出码非 0" {
   return ($LASTEXITCODE -ne 0)
 }
 
-T "sync-db 隔离 SQLite 插入/更新幂等与开关生效" {
+T "sync-db 隔离 SQLite 插入/更新幂等、space_id 分组绑定与开关生效" {
   $tmpDb = Join-Path $script:TestState "test-workbuddy.db"
   $initScript = @'
 const { DatabaseSync } = require("node:sqlite");
 const db = new DatabaseSync(process.argv[2]);
+db.exec(`CREATE TABLE spaces (
+  id TEXT PRIMARY KEY, name TEXT, primary_folder_path TEXT, create_folder_path TEXT,
+  status TEXT, deleted_at INTEGER, created_at INTEGER, updated_at INTEGER, last_activity_at INTEGER
+)`);
+db.exec(`CREATE TABLE space_folders (
+  space_id TEXT, path TEXT, sort_order INTEGER, type TEXT, display_name TEXT
+)`);
 db.exec(`CREATE TABLE sessions (
   id TEXT PRIMARY KEY, cwd TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT, custom_title TEXT,
   status TEXT NOT NULL DEFAULT 'Pending', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   last_activity_at INTEGER, deleted_at INTEGER, is_playground INTEGER NOT NULL DEFAULT 0,
   source_mode TEXT, is_background_automation INTEGER, mode TEXT, model TEXT, permission_mode TEXT,
   use_sandbox_cli INTEGER, addon_selection TEXT, context_window INTEGER, thought_level TEXT,
-  transport TEXT NOT NULL DEFAULT 'local', unread INTEGER NOT NULL DEFAULT 0
+  transport TEXT NOT NULL DEFAULT 'local', unread INTEGER NOT NULL DEFAULT 0, space_id TEXT
 )`);
-db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground) VALUES ('seed-1','C:/repo','u-seed','seed','completed',1,1,0)").run();
-db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,deleted_at,is_playground) VALUES ('seed-del','C:/repo','u-seed','del','completed',1,1,123,0)").run();
-db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground) VALUES ('seed-arc','C:/repo','u-seed','arc','archived',1,1,0)").run();
+db.prepare("INSERT INTO spaces (id,name,primary_folder_path,create_folder_path,status,deleted_at,created_at,updated_at,last_activity_at) VALUES ('space-demo','demo',NULL,'C:\\repo\\demo','active',-1,1,1,1)").run();
+db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground,space_id) VALUES ('seed-1','C:/repo','u-seed','seed','completed',1,1,0,NULL)").run();
+db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground,space_id) VALUES ('seed-orphan','C:/repo/demo','u-seed','orphan','completed',1,1,0,NULL)").run();
+db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,deleted_at,is_playground,space_id) VALUES ('seed-del','C:/repo','u-seed','del','completed',1,1,123,0,NULL)").run();
+db.prepare("INSERT INTO sessions (id,cwd,user_id,title,status,created_at,updated_at,is_playground,space_id) VALUES ('seed-arc','C:/repo','u-seed','arc','archived',1,1,0,NULL)").run();
 db.close();
 '@
   $initFile = Join-Path $script:TestState "init-db.cjs"
@@ -218,9 +227,11 @@ db.close();
   $rDel = ((& $node $gw sync-db --session "seed-del" --cwd "C:/repo" --db $tmpDb 2>$null) -join "") | ConvertFrom-Json
   if (-not $rDel.ok -or -not $rDel.skipped -or $rDel.reason -ne "session_deleted") { return "sync-db revived deleted session" }
   $r1 = ((& $node $gw sync-db --session "acp-test-1" --cwd "C:\repo\demo" --title "ACP 标题" --model "deepseek-v4.1-flash" --effort "high" --context-window 300000 --db $tmpDb 2>$null) -join "") | ConvertFrom-Json
-  if (-not $r1.ok -or $r1.action -ne "inserted" -or $r1.cwd -ne "C:/repo/demo") { return "insert failed: " + ($r1 | ConvertTo-Json -Compress) }
+  if (-not $r1.ok -or $r1.action -ne "inserted" -or $r1.cwd -ne "C:/repo/demo" -or $r1.spaceId -ne "space-demo") { return "insert failed: " + ($r1 | ConvertTo-Json -Compress) }
   $r2 = ((& $node $gw sync-db --session "acp-test-1" --cwd "C:\repo\demo" --model "glm-5.4" --effort "low" --db $tmpDb 2>$null) -join "") | ConvertFrom-Json
-  if (-not $r2.ok -or $r2.action -ne "updated" -or $r2.title -ne "ACP 标题") { return "update failed: " + ($r2 | ConvertTo-Json -Compress) }
+  if (-not $r2.ok -or $r2.action -ne "updated" -or $r2.title -ne "ACP 标题" -or $r2.spaceId -ne "space-demo") { return "update failed: " + ($r2 | ConvertTo-Json -Compress) }
+  $rBackfill = ((& $node $gw sync-db --session "seed-orphan" --cwd "C:/repo/demo" --db $tmpDb 2>$null) -join "") | ConvertFrom-Json
+  if (-not $rBackfill.ok -or $rBackfill.action -ne "updated" -or $rBackfill.spaceId -ne "space-demo") { return "backfill space_id failed: " + ($rBackfill | ConvertTo-Json -Compress) }
   $prevSync = $env:WORKBUDDY_SYNC_DESKTOP_DB
   $env:WORKBUDDY_SYNC_DESKTOP_DB = "0"
   try {
